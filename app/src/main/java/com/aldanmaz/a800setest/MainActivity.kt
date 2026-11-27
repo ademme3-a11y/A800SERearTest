@@ -328,7 +328,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
 @OptIn(UnstableApi::class)
 @Composable
 private fun CameraScreen(
