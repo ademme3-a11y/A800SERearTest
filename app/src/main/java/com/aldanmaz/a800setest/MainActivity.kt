@@ -396,9 +396,8 @@ private fun CameraScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        android.view.LayoutInflater.from(viewContext)
-                            .inflate(com.aldanmaz.a800setest.R.layout.player_view, null) as PlayerView
-                    .apply {
+                        (android.view.LayoutInflater.from(viewContext)
+                            .inflate(com.aldanmaz.a800setest.R.layout.player_view, null) as PlayerView).apply {
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             setBackgroundColor(android.graphics.Color.BLACK)
                             this.player = player
