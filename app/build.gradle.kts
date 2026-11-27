@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.aldanmaz.a800setest"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 36
         versionCode = 2
         versionName = "2.0"
