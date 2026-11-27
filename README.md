@@ -1,13 +1,29 @@
-# A800SERearTest
+# A800SE Direct Rear
 
-70mai A800 SE için AldDrive'dan bağımsız RTSP görüntü test uygulaması.
+70mai A800 SE için AldDrive'dan tamamen bağımsız Android 16 / Jetpack Compose uygulaması.
 
-## İlk test
-1. Telefonu 70mai kameranın Wi-Fi ağına bağlayın.
-2. Resmî 70mai uygulamasında arka kamerayı seçin.
-3. Resmî uygulamayı kapatmayın; Ana ekrana alıp arka planda çalışır bırakın.
-4. A800SE Kamera Test uygulamasını açın. Uygulama şu RTSP adresini oynatır:
+## Özellikler
+- Kamera arka akışını `rtsp://192.168.1.1/liveRTSP/livestream/12` adresinden Media3 ExoPlayer RTSP ile oynatır.
+- Düşük gecikme için 250–600 ms aralığında ExoPlayer buffer ayarları.
+- `WifiNetworkSpecifier` ile doğrudan kamera Wi-Fi ağına bağlanır ve `bindProcessToNetwork` ile uygulama trafiğini bu ağa yönlendirir.
+- SSID ve parola uygulamanın özel SharedPreferences alanında saklanır; kayıtlı SSID varsa açılışta otomatik bağlantı isteği başlatılır.
+- RTSP hata, yayın durması/bitmesi ve 4 saniyeyi aşan buffering durumlarında otomatik yeniden deneme.
+- Manuel “Yayını Sıfırla” ve yatay ayna modu.
+- Ekran açık tutulur; yatay ekran kullanır.
 
-`rtsp://192.168.1.1/liveRTSP/livestream/12`
+## Android Wi-Fi onayı
+Android 10 ve üzeri, `WifiNetworkSpecifier` ile uygulamanın istediği yerel Wi-Fi ağına bağlanırken sistem onayı gösterebilir. Uygulama kayıtlı SSID/parola ile isteği kendiliğinden başlatır; Android'in gösterdiği sistem onayını kullanıcı vermelidir. Bu, uygulamanın aşamayacağı Android güvenlik kuralıdır.
 
-Bu ilk sürüm RTSP görüntü oynatımını test eder. Arka/ön kamera seçimini kendi başına değiştirmez; önce kullanıcının doğruladığı RTSP adresini bağımsız oynatıcıda sınar.
+Android 13+ cihazlarda Yakındaki Wi-Fi Cihazları izni, Android 12L ve öncesinde Konum izni istenir. Wi-Fi durumu ve ağ değiştirme izinleri manifestte normal izin olarak tanımlıdır.
+
+## Kullanım
+1. Telefonu uygulamanın istediği 70mai kamera Wi-Fi ağına bağlama isteğini onaylayın.
+2. İlk açılışta SSID ve şifreyi girip **Kaydet ve Bağlan** seçin. Bilgiler sonraki açılışlarda otomatik kullanılır.
+3. Android sistem onay penceresi çıkarsa kamera ağına katılmayı onaylayın.
+4. RTSP arka kamera görüntüsü açılmalıdır. Görüntü gelmezse **Yayını Sıfırla** düğmesini kullanın.
+5. Görüntüyü aynalamak için **Ayna modu** anahtarını açın.
+
+> Önemli: RTSP uç noktası daha önce resmi 70mai uygulamasında arka kamera seçiliyken test edilmiştir. Bu proje doğrudan RTSP bağlantısını ve oynatımı test eder; kameranın ön/arka kaynak seçimini değiştiren özel 70mai komut protokolü bu sürüme dahil değildir. Kamera RTSP kaynağının arka kamera olarak yayın yapması gerekir.
+
+## Derleme
+GitHub Actions, `main` dalına push edildiğinde veya `workflow_dispatch` ile çalıştırıldığında debug APK üretir ve artifact olarak yükler.
