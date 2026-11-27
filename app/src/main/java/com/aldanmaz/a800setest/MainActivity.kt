@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private var resettingPlayer = false
     private var retryScheduled = false
     private var bufferingStartedAt = 0L
+    private var lastResetAtMs = 0L
     private val handler = Handler(Looper.getMainLooper())
 
     val savedSsid: String
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity() {
             .apply()
         connectToCameraWifi(cleanSsid, password)
     }
+
+    fun showStatus(message: String) { statusText.value = message }
 
     fun hasRequiredWifiPermission(): Boolean {
         val permission = if (Build.VERSION.SDK_INT >= 33) {
@@ -251,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         if (!resettingPlayer) scheduleStreamRetry("Yayın sona erdi")
                     }
                     Player.STATE_IDLE -> {
-                        if (!resettingPlayer && networkBound) scheduleStreamRetry("Yayın durdu")
+                        if (!resettingPlayer && networkBound && SystemClock.elapsedRealtime() - lastResetAtMs > 3000L) scheduleStreamRetry("Yayın durdu")
                     }
                 }
             }
@@ -293,6 +296,7 @@ class MainActivity : ComponentActivity() {
         try {
             val exo = ensurePlayer()
             resettingPlayer = true
+            lastResetAtMs = SystemClock.elapsedRealtime()
             bufferingStartedAt = 0L
             handler.removeCallbacks(bufferWatchdog)
             exo.stop()
@@ -344,7 +348,7 @@ private fun CameraScreen(
         if (result.values.all { it }) {
             onConnect(ssid, password)
         } else {
-            // The permission can be granted later from Android app settings.
+            activity.showStatus("Wi-Fi izni verilmedi. Android uygulama ayarlarından izin verip tekrar deneyin.")
         }
     }
 
