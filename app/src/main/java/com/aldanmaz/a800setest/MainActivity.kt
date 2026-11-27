@@ -53,6 +53,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
@@ -65,6 +66,7 @@ private const val PREFS_NAME = "a800se_wifi_settings"
 private const val PREF_SSID = "camera_ssid"
 private const val PREF_PASSWORD = "camera_password"
 
+@OptIn(UnstableApi::class)
 class MainActivity : ComponentActivity() {
     private val statusText = mutableStateOf("Hazır — 70mai Wi-Fi bilgilerini girin.")
     private val playerState = mutableStateOf<ExoPlayer?>(null)
@@ -327,6 +329,8 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+@OptIn(UnstableApi::class)
+@Composable
 private fun CameraScreen(
     status: String,
     player: ExoPlayer?,
@@ -393,17 +397,18 @@ private fun CameraScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        PlayerView(viewContext).apply {
-                            useController = false
+                        android.view.LayoutInflater.from(viewContext)
+                            .inflate(com.aldanmaz.a800setest.R.layout.player_view, null) as PlayerView
+                    .apply {
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             setBackgroundColor(android.graphics.Color.BLACK)
                             this.player = player
-                            scaleX = if (mirrored) -1f else 1f
+                            videoSurfaceView?.scaleX = if (mirrored) -1f else 1f
                         }
                     },
                     update = { view ->
                         view.player = player
-                        view.scaleX = if (mirrored) -1f else 1f
+                        view.videoSurfaceView?.scaleX = if (mirrored) -1f else 1f
                     }
                 )
             } else {
