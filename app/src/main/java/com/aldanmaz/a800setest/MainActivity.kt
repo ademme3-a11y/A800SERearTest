@@ -34,6 +34,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -96,8 +98,21 @@ class MainActivity : ComponentActivity() {
         connectivityManager = getSystemService(ConnectivityManager::class.java)
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF101216)) {
+            val highContrastColors = darkColorScheme(
+                primary = Color(0xFF00E5FF),
+                onPrimary = Color(0xFF001014),
+                secondary = Color(0xFFFFD740),
+                onSecondary = Color(0xFF171300),
+                background = Color.Black,
+                onBackground = Color.White,
+                surface = Color(0xFF101010),
+                onSurface = Color.White,
+                surfaceVariant = Color(0xFF292929),
+                onSurfaceVariant = Color(0xFFE6E6E6),
+                outline = Color(0xFFBDBDBD)
+            )
+            MaterialTheme(colorScheme = highContrastColors) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
                     CameraScreen(
                         status = statusText.value,
                         player = playerState.value,
@@ -372,7 +387,7 @@ private fun CameraScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF101216))
+            .background(Color.Black)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -382,7 +397,7 @@ private fun CameraScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("A800SE • ARKA KAMERA", color = Color.White, style = MaterialTheme.typography.titleMedium)
-            Text("RTSP / DÜŞÜK GECİKME", color = Color(0xFF9FC5FF), style = MaterialTheme.typography.labelMedium)
+            Text("RTSP / DÜŞÜK GECİKME", color = Color(0xFF00E5FF), style = MaterialTheme.typography.labelMedium)
         }
 
         Box(
@@ -414,7 +429,7 @@ private fun CameraScreen(
             }
         }
 
-        Text(status, color = Color(0xFFE0E0E0), style = MaterialTheme.typography.bodySmall)
+        Text(status, color = Color.White, style = MaterialTheme.typography.bodySmall)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -439,7 +454,18 @@ private fun CameraScreen(
                     onValueChange = { ssid = it },
                     label = { Text("70mai Wi-Fi SSID") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color(0xFF202020),
+                        unfocusedContainerColor = Color(0xFF202020),
+                        focusedBorderColor = Color(0xFF00E5FF),
+                        unfocusedBorderColor = Color(0xFFBDBDBD),
+                        focusedLabelColor = Color(0xFF00E5FF),
+                        unfocusedLabelColor = Color.White,
+                        cursorColor = Color(0xFFFFD740)
+                    )
                 )
                 OutlinedTextField(
                     value = password,
@@ -447,7 +473,18 @@ private fun CameraScreen(
                     label = { Text("Wi-Fi şifresi (açık ağ ise boş bırakın)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color(0xFF202020),
+                        unfocusedContainerColor = Color(0xFF202020),
+                        focusedBorderColor = Color(0xFF00E5FF),
+                        unfocusedBorderColor = Color(0xFFBDBDBD),
+                        focusedLabelColor = Color(0xFF00E5FF),
+                        unfocusedLabelColor = Color.White,
+                        cursorColor = Color(0xFFFFD740)
+                    )
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -464,7 +501,7 @@ private fun CameraScreen(
                 }
                 Text(
                     "Not: Android, kamera Wi-Fi ağına ilk bağlantıda sistem onayı isteyebilir.",
-                    color = Color(0xFFB0B7C3),
+                    color = Color.White,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
