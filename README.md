@@ -11,6 +11,21 @@
 - Manuel “Yayını Sıfırla” ve yatay ayna modu.
 - Ekran açık tutulur; yatay ekran kullanır.
 
+## Fotokapan (3.0)
+Aynı uygulamanın içinde ayrı bir "Fotokapan" simgesi/ekranı bulunur. Telefon kamerasıyla hareket algılar ve fotoğraf çeker.
+
+- CameraX `ImageAnalysis` ile ~4 kare/sn düşük çözünürlüklü kare farkı analizi (`MotionDetector`).
+- Hareket algılanınca `ImageCapture` ile tam çözünürlüklü fotoğraf çekilir, galeride `Pictures/Fotokapan` klasörüne kaydedilir ve bildirim gönderilir.
+- Kamera, `camera` türünde ön plan servisinde (`TrapService`) çalışır; servis yalnızca uygulama ekranı açıkken **Başlat**'a basılarak başlatılabilir (Android 14+ kuralı).
+- Ayarlar: hassasiyet (1–10), fotoğraflar arası bekleme, ön/arka kamera.
+- Kullanım: şarjda tut, pil optimizasyonunu kapat, kamerayı sabitle. Başlangıçtaki ilk 3 sn pozlama otursun diye yok sayılır.
+
+### Eski sürümün üzerine güncelleme
+- `applicationId` değişmez (`com.aldanmaz.a800setest`), `versionCode` her sürümde artırılır (şu an 3).
+- GitHub Actions her derlemede rastgele debug anahtarı üretirdi; bu yüzden güncelleme "imza uyuşmazlığı" ile reddedilirdi. Artık her derleme `app/shared.keystore` ile imzalanır.
+- **Tek seferlik:** 2.0 ve öncesi rastgele anahtarla imzalandığı için 3.0'ı ilk kurarken eski uygulamayı bir kez kaldırmak gerekir (kayıtlı Wi-Fi bilgileri silinir). Bundan sonraki sürümler üzerine kurulur.
+- Not: anahtar herkese açık depoda durduğu için kişisel kullanım içindir; ileride GitHub Secrets'a taşınabilir.
+
 ## Android Wi-Fi onayı
 Android 10 ve üzeri, `WifiNetworkSpecifier` ile uygulamanın istediği yerel Wi-Fi ağına bağlanırken sistem onayı gösterebilir. Uygulama kayıtlı SSID/parola ile isteği kendiliğinden başlatır; Android'in gösterdiği sistem onayını kullanıcı vermelidir. Bu, uygulamanın aşamayacağı Android güvenlik kuralıdır.
 
