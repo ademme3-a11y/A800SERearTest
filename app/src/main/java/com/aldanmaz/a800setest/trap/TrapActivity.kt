@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -40,16 +41,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 class TrapActivity : ComponentActivity() {
 
     private lateinit var settings: TrapSettings
     private val driveMessage = mutableStateOf("")
+    private val telegramMessage = mutableStateOf("")
+    private val telegramChatId = mutableStateOf(0L)
 
     private val driveConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -72,6 +77,8 @@ class TrapActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         settings = TrapSettings(this)
         driveMessage.value = if (settings.driveConnected) "Drive bağlı." else "Drive bağlı değil."
+        telegramChatId.value = settings.telegramChatId
+        telegramMessage.value = if (settings.telegramChatId != 0L) "Sohbet bağlı." else "Sohbet bağlı değil."
 
         setContent {
             MaterialTheme(
@@ -88,10 +95,14 @@ class TrapActivity : ComponentActivity() {
                     TrapScreen(
                         settings = settings,
                         driveMessage = driveMessage.value,
+                        telegramMessage = telegramMessage.value,
+                        telegramChatId = telegramChatId.value,
                         onStart = { TrapService.start(this) },
                         onStop = { TrapService.stop(this) },
                         onBatterySettings = { openBatteryExemption() },
-                        onConnectDrive = { connectDrive() }
+                        onConnectDrive = { connectDrive() },
+                        onFindChat = { findTelegramChat() },
+                        onTelegramTest = { sendTelegramTest() }
                     )
                 }
             }
@@ -118,6 +129,52 @@ class TrapActivity : ComponentActivity() {
             }
     }
 
+    /** Kullanıcı bota bir mesaj (ör. /start) yazdıktan sonra o sohbetin id'sini bulur. */
+    private fun findTelegramChat() {
+        val token = settings.telegramToken
+        if (token.isBlank()) {
+            telegramMessage.value = "Önce bot token'ını yapıştır."
+            return
+        }
+        telegramMessage.value = "Aranıyor…"
+        thread {
+            val bot = TelegramBot(token)
+            val message = try {
+                val update = bot.getUpdates(0, 0).lastOrNull { it.chatId != 0L }
+                if (update == null) {
+                    "Mesaj bulunamadı. Telegram'da botuna /start yazıp tekrar dene."
+                } else {
+                    settings.telegramChatId = update.chatId
+                    runOnUiThread { telegramChatId.value = update.chatId }
+                    "Sohbet bağlandı."
+                }
+            } catch (e: Exception) {
+                "Bulunamadı: ${bot.safeMessage(e)}"
+            }
+            runOnUiThread { telegramMessage.value = message }
+        }
+    }
+
+    private fun sendTelegramTest() {
+        val token = settings.telegramToken
+        val chat = settings.telegramChatId
+        if (token.isBlank() || chat == 0L) {
+            telegramMessage.value = "Önce token gir ve Chat ID'yi bul."
+            return
+        }
+        telegramMessage.value = "Gönderiliyor…"
+        thread {
+            val bot = TelegramBot(token)
+            val message = try {
+                bot.sendMessage(chat, "Fotokapan bağlantı testi ✓")
+                "Test mesajı gönderildi."
+            } catch (e: Exception) {
+                "Gönderilemedi: ${bot.safeMessage(e)}"
+            }
+            runOnUiThread { telegramMessage.value = message }
+        }
+    }
+
     private fun openBatteryExemption() {
         val pm = getSystemService(PowerManager::class.java)
         if (pm.isIgnoringBatteryOptimizations(packageName)) return
@@ -135,10 +192,14 @@ class TrapActivity : ComponentActivity() {
 private fun TrapScreen(
     settings: TrapSettings,
     driveMessage: String,
+    telegramMessage: String,
+    telegramChatId: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onBatterySettings: () -> Unit,
-    onConnectDrive: () -> Unit
+    onConnectDrive: () -> Unit,
+    onFindChat: () -> Unit,
+    onTelegramTest: () -> Unit
 ) {
     val state by TrapState.state.collectAsState()
     var sensitivity by remember { mutableFloatStateOf(settings.sensitivity.toFloat()) }
@@ -148,6 +209,9 @@ private fun TrapScreen(
     var flash by remember { mutableStateOf(settings.flash) }
     var captureMode by remember { mutableStateOf(settings.captureMode) }
     var driveUpload by remember { mutableStateOf(settings.driveUpload) }
+    var tgToken by remember { mutableStateOf(settings.telegramToken) }
+    var tgSend by remember { mutableStateOf(settings.telegramSend) }
+    var tgCommands by remember { mutableStateOf(settings.telegramCommands) }
     var permissionMessage by remember { mutableStateOf<String?>(null) }
     val locked = state.running
 
@@ -188,6 +252,9 @@ private fun TrapScreen(
         Text("Kayıt sayısı: ${state.captureCount}", color = Color.White)
         if (state.driveStatus.isNotBlank()) {
             Text(state.driveStatus, color = Color(0xFF80DEEA), style = MaterialTheme.typography.bodySmall)
+        }
+        if (state.telegramStatus.isNotBlank()) {
+            Text(state.telegramStatus, color = Color(0xFF80DEEA), style = MaterialTheme.typography.bodySmall)
         }
         permissionMessage?.let { Text(it, color = Color(0xFFFFD740)) }
 
@@ -319,6 +386,69 @@ private fun TrapScreen(
             enabled = !locked,
             modifier = Modifier.fillMaxWidth()
         ) { Text("Drive'a bağlan") }
+
+        Text("Telegram", style = MaterialTheme.typography.titleMedium, color = Color.White)
+        OutlinedTextField(
+            value = tgToken,
+            onValueChange = {
+                tgToken = it.trim()
+                settings.telegramToken = tgToken
+            },
+            label = { Text("Bot token (BotFather'dan)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            enabled = !locked,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            if (telegramChatId != 0L) "Chat ID: $telegramChatId • $telegramMessage" else telegramMessage,
+            color = Color(0xFFBDBDBD),
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onFindChat, enabled = !locked, modifier = Modifier.weight(1f)) {
+                Text("Chat ID'yi bul")
+            }
+            OutlinedButton(onClick = onTelegramTest, enabled = !locked, modifier = Modifier.weight(1f)) {
+                Text("Test mesajı")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Kayıtları Telegram'a gönder", color = Color.White)
+            Switch(
+                checked = tgSend,
+                onCheckedChange = {
+                    tgSend = it
+                    settings.telegramSend = it
+                },
+                enabled = !locked
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Telegram'dan uzaktan kontrol", color = Color.White)
+            Switch(
+                checked = tgCommands,
+                onCheckedChange = {
+                    tgCommands = it
+                    settings.telegramCommands = it
+                },
+                enabled = !locked
+            )
+        }
+        Text(
+            "Komutlar: /foto, /canli, /dur, /video, /flas ac|kapat, /durum, /yardim. " +
+                "Yalnızca bağlanan sohbetten gelen komutlar çalışır.",
+            color = Color(0xFFBDBDBD),
+            style = MaterialTheme.typography.bodySmall
+        )
 
         OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
             Text("Pil optimizasyonunu kapat (önerilir)")

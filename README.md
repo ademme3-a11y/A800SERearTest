@@ -11,7 +11,7 @@
 - Manuel “Yayını Sıfırla” ve yatay ayna modu.
 - Ekran açık tutulur; yatay ekran kullanır.
 
-## Fotokapan (3.1)
+## Fotokapan (3.2)
 Aynı uygulamanın içinde ayrı bir "Fotokapan" simgesi/ekranı bulunur. Telefon kamerasıyla hareket algılar ve fotoğraf çeker ya da 10 sn video kaydeder.
 
 - CameraX `ImageAnalysis` ile ~4 kare/sn düşük çözünürlüklü kare farkı analizi (`MotionDetector`).
@@ -35,8 +35,34 @@ Kayıtlar Drive'ında **Fotokapan** klasörüne yüklenir. Yalnızca `drive.file
 
 Telefon internete bağlı olmalı; yükleme başarısız olursa durum satırında hata görünür (otomatik yeniden deneme henüz yok, dosya yine galeride kalır).
 
+### Telegram: bildirim ve uzaktan takip
+Hareket kayıtları (fotoğraf/video) Telegram'a gönderilir; ayrıca komutlarla anlık ve "canlı" görüntü alınır.
+
+**Kurulum**
+1. Telegram'da **@BotFather** → `/newbot` → ad ve kullanıcı adı ver → verdiği **token**'ı kopyala.
+2. Yeni botuna git ve `/start` yaz.
+3. Uygulamada Fotokapan → token'ı yapıştır → **Chat ID'yi bul** → **Test mesajı**.
+4. "Kayıtları Telegram'a gönder" ve/veya "Telegram'dan uzaktan kontrol" anahtarlarını aç, **Başlat**.
+
+**Komutlar** (yalnızca bağlanan sohbetten çalışır, diğer herkes yok sayılır)
+
+| Komut | Ne yapar |
+|---|---|
+| `/foto` | Anlık görüntü gönderir (kameradan o anki kare, ~1280x960) |
+| `/canli [sn] [dk]` | Tek bir mesajın görüntüsünü her `sn` saniyede günceller (varsayılan 3 sn, 10 dk; en az 2 sn, en çok 60 dk) |
+| `/dur` | Canlı görüntüyü durdurur |
+| `/video` | 10 sn video kaydedip gönderir (yalnızca "10 sn video" modunda) |
+| `/flas ac` / `/flas kapat` | Flaşı (meşale) açar/kapatır |
+| `/durum` | Pil, ortam ışığı, kayıt sayısı, mod |
+
+**Sınırlar**
+- Telegram bot API'si gerçek video akışı sunmaz; `/canli` birkaç saniyede bir yenilenen bir fotoğraftır, kesintisiz video değildir.
+- Komutları yalnızca nöbet çalışırken (bildirimde "Fotokapan çalışıyor" varken) dinler; kapalı kamerayı Telegram'dan başlatmak Android 14+ kuralları yüzünden mümkün değildir.
+- Telefonun internete bağlı olması gerekir. Token'ı kimseyle paylaşma; sızarsa BotFather'da `/revoke` ile yenile.
+- Token cihazda uygulamanın özel alanında düz metin saklanır.
+
 ### Eski sürümün üzerine güncelleme
-- `applicationId` değişmez (`com.aldanmaz.a800setest`), `versionCode` her sürümde artırılır (şu an 4).
+- `applicationId` değişmez (`com.aldanmaz.a800setest`), `versionCode` her sürümde artırılır (şu an 5).
 - GitHub Actions her derlemede rastgele debug anahtarı üretirdi; bu yüzden güncelleme "imza uyuşmazlığı" ile reddedilirdi. Artık her derleme `app/shared.keystore` ile imzalanır.
 - **Tek seferlik:** 2.0 ve öncesi rastgele anahtarla imzalandığı için 3.0'ı ilk kurarken eski uygulamayı bir kez kaldırmak gerekir (kayıtlı Wi-Fi bilgileri silinir). Bundan sonraki sürümler üzerine kurulur.
 - Not: anahtar herkese açık depoda durduğu için kişisel kullanım içindir; ileride GitHub Secrets'a taşınabilir.

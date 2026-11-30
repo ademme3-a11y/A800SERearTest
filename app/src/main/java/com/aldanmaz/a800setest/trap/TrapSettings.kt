@@ -63,6 +63,26 @@ class TrapSettings(context: Context) {
         get() = prefs.getString(KEY_DRIVE_FOLDER, "") ?: ""
         set(value) = prefs.edit().putString(KEY_DRIVE_FOLDER, value).apply()
 
+    /** BotFather'dan alınan bot token'ı. */
+    var telegramToken: String
+        get() = prefs.getString(KEY_TG_TOKEN, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TG_TOKEN, value).apply()
+
+    /** Mesajların gönderileceği ve komutların kabul edileceği tek sohbet. 0 = ayarlanmadı. */
+    var telegramChatId: Long
+        get() = prefs.getLong(KEY_TG_CHAT, 0L)
+        set(value) = prefs.edit().putLong(KEY_TG_CHAT, value).apply()
+
+    /** Hareket kayıtlarını Telegram'a gönder. */
+    var telegramSend: Boolean
+        get() = prefs.getBoolean(KEY_TG_SEND, false)
+        set(value) = prefs.edit().putBoolean(KEY_TG_SEND, value).apply()
+
+    /** Telegram'dan komut kabul et (/foto, /canli ...). */
+    var telegramCommands: Boolean
+        get() = prefs.getBoolean(KEY_TG_COMMANDS, false)
+        set(value) = prefs.edit().putBoolean(KEY_TG_COMMANDS, value).apply()
+
     private companion object {
         const val PREFS = "fotokapan_settings"
         const val KEY_SENSITIVITY = "sensitivity"
@@ -74,6 +94,10 @@ class TrapSettings(context: Context) {
         const val KEY_DRIVE_UPLOAD = "drive_upload"
         const val KEY_DRIVE_CONNECTED = "drive_connected"
         const val KEY_DRIVE_FOLDER = "drive_folder_id"
+        const val KEY_TG_TOKEN = "telegram_token"
+        const val KEY_TG_CHAT = "telegram_chat_id"
+        const val KEY_TG_SEND = "telegram_send"
+        const val KEY_TG_COMMANDS = "telegram_commands"
     }
 }
 
@@ -83,7 +107,8 @@ object TrapState {
         val running: Boolean = false,
         val captureCount: Int = 0,
         val lastEvent: String = "Henüz başlatılmadı.",
-        val driveStatus: String = ""
+        val driveStatus: String = "",
+        val telegramStatus: String = ""
     )
 
     private val _state = MutableStateFlow(Snapshot())

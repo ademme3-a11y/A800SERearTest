@@ -8,9 +8,13 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -41,16 +45,20 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Kamerayı arka planda açık tutan ön plan servisi.
  * Hareket algılandığında fotoğraf çeker veya 10 sn video kaydeder, galeriye kaydeder,
- * bildirim gönderir ve istenirse Google Drive'a yükler.
+ * bildirim gönderir ve istenirse Google Drive / Telegram'a iletir.
+ * Telegram'dan gelen komutlarla anlık görüntü ve "canlı" görüntü sağlar.
  *
  * Not: Android 14+ kamera ön plan servisinin arka plandan başlatılmasına izin vermez;
  * bu yüzden servis her zaman [TrapActivity] görünürken başlatılır.
@@ -60,6 +68,7 @@ class TrapService : LifecycleService() {
     private lateinit var settings: TrapSettings
     private lateinit var uploader: DriveUploader
     private lateinit var analysisExecutor: ExecutorService
+    private lateinit var telegramExecutor: ExecutorService
     private val handler = Handler(Looper.getMainLooper())
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -76,12 +85,28 @@ class TrapService : LifecycleService() {
 
     @Volatile
     private var capturing = false
+    private var remoteRequested = false
+
+    // Telegram
+    private var bot: TelegramBot? = null
+    private var chatId = 0L
+    private val pollGeneration = AtomicInteger(0)
+
+    @Volatile
+    private var snapshotCallback: ((ByteArray) -> Unit)? = null
+    private var liveActive = false
+    private var liveEndAt = 0L
+    private var liveIntervalMs = 3000L
+
+    @Volatile
+    private var liveMessageId = 0L
 
     override fun onCreate() {
         super.onCreate()
         settings = TrapSettings(this)
         uploader = DriveUploader(this, settings)
         analysisExecutor = Executors.newSingleThreadExecutor()
+        telegramExecutor = Executors.newSingleThreadExecutor()
         createChannels()
     }
 
@@ -142,6 +167,7 @@ class TrapService : LifecycleService() {
                             if (notes.isNotEmpty()) "\n" + notes else ""
                     )
                 }
+                setupTelegram()
             } catch (e: Exception) {
                 Log.e(TAG, "Kamera başlatılamadı", e)
                 TrapState.update { it.copy(running = false, lastEvent = "Kamera başlatılamadı: ${e.message}") }
@@ -162,12 +188,13 @@ class TrapService : LifecycleService() {
             blockSize = if (night) MotionDetector.NIGHT_BLOCK else MotionDetector.DAY_BLOCK
         )
 
+        // 1280x960: hareket algılama için yeterince hafif, Telegram anlık görüntüsü için okunaklı.
         val analysis = ImageAnalysis.Builder()
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(640, 480),
+                            Size(1280, 960),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
                     )
@@ -182,8 +209,19 @@ class TrapService : LifecycleService() {
         videoCapture = null
         when (settings.captureMode) {
             CaptureOption.PHOTO -> {
+                // ~5 MP ile sınırlı: 50 MP'lik dosya Telegram'ın boyut sınırına takılır ve yüklemesi yavaştır.
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(2560, 1920),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                )
+                            )
+                            .build()
+                    )
                     .setFlashMode(
                         when (flash) {
                             FlashOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
@@ -196,7 +234,7 @@ class TrapService : LifecycleService() {
                 useCases += capture
             }
             CaptureOption.VIDEO -> {
-                // 720p: Drive'a yüklemek ve depolama için makul boyut.
+                // 720p: Drive/Telegram'a yüklemek ve depolama için makul boyut.
                 val recorder = Recorder.Builder()
                     .setQualitySelector(
                         QualitySelector.from(
@@ -234,15 +272,21 @@ class TrapService : LifecycleService() {
         return notes.joinToString(" ")
     }
 
-    /** Pil için yaklaşık 4 kare/sn işler. */
+    /** Pil için hareket analizi yaklaşık 4 kare/sn çalışır; anlık görüntü istekleri sınırlamaya takılmaz. */
     private fun analyze(image: ImageProxy) {
         image.use {
+            snapshotCallback?.let { callback ->
+                snapshotCallback = null
+                runCatching { callback(frameToJpeg(image)) }
+                    .onFailure { e -> Log.e(TAG, "Anlık görüntü alınamadı", e) }
+            }
+
             val now = SystemClock.elapsedRealtime()
             if (now - lastAnalyzedAt < ANALYSIS_INTERVAL_MS) return
             lastAnalyzedAt = now
 
             // Referans kare her durumda güncellensin diye önce işlenir.
-            val motion = detector?.process(it) ?: return
+            val motion = detector?.process(image) ?: return
             // Otomatik pozlama otursun diye ilk saniyeleri yok say.
             if (now - startedAt < WARMUP_MS) return
             if (!motion || capturing) return
@@ -257,6 +301,23 @@ class TrapService : LifecycleService() {
                 }
             }
         }
+    }
+
+    private fun frameToJpeg(image: ImageProxy): ByteArray {
+        val bitmap = image.toBitmap()
+        val rotation = image.imageInfo.rotationDegrees
+        val upright = if (rotation != 0) {
+            Bitmap.createBitmap(
+                bitmap, 0, 0, bitmap.width, bitmap.height,
+                Matrix().apply { postRotate(rotation.toFloat()) },
+                true
+            )
+        } else {
+            bitmap
+        }
+        val out = ByteArrayOutputStream()
+        upright.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        return out.toByteArray()
     }
 
     private fun timestampName() =
@@ -320,6 +381,7 @@ class TrapService : LifecycleService() {
                     if (event.hasError()) {
                         Log.e(TAG, "Video hatası: ${event.error}", event.cause)
                         capturing = false
+                        remoteRequested = false
                         lastCaptureAt = SystemClock.elapsedRealtime()
                         TrapState.update { it.copy(lastEvent = "Video hatası (kod ${event.error})") }
                     } else {
@@ -348,23 +410,262 @@ class TrapService : LifecycleService() {
     private fun finishCapture(kind: String, fileName: String, mime: String, uri: Uri?) {
         capturing = false
         lastCaptureAt = SystemClock.elapsedRealtime() // bekleme süresi kayıt bitince başlar
+        val remote = remoteRequested
+        remoteRequested = false
+        val title = if (remote) "Uzaktan istek" else "Hareket algılandı"
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         var total = 0
         TrapState.update {
             total = it.captureCount + 1
-            it.copy(captureCount = total, lastEvent = "Hareket algılandı: $time ($kind)")
+            it.copy(captureCount = total, lastEvent = "$title: $time ($kind)")
         }
-        notifyMotion(time, total, kind)
+        notifyMotion(title, time, total, kind)
 
-        if (settings.driveUpload && settings.driveConnected && uri != null) {
+        if (uri == null) return
+
+        if (settings.driveUpload && settings.driveConnected) {
             TrapState.update { it.copy(driveStatus = "Drive'a yükleniyor: $fileName") }
             uploader.upload(uri, fileName, mime) { _, message ->
                 TrapState.update { it.copy(driveStatus = message) }
             }
         }
+        if (bot != null && (settings.telegramSend || remote)) {
+            sendFileToTelegram(uri, kind, "$title • $time")
+        }
     }
 
-    private fun notifyMotion(time: String, total: Int, kind: String) {
+    // ---------------------------------------------------------------------------------------
+    // Telegram
+    // ---------------------------------------------------------------------------------------
+
+    private fun setupTelegram() {
+        val token = settings.telegramToken
+        val chat = settings.telegramChatId
+        if (token.isBlank() || chat == 0L || !(settings.telegramSend || settings.telegramCommands)) {
+            bot = null
+            return
+        }
+        bot = TelegramBot(token)
+        chatId = chat
+        if (settings.telegramCommands) startPolling()
+        tgText(
+            "Fotokapan nöbette ✓" +
+                if (settings.telegramCommands) "\nKomutlar için /yardim" else ""
+        )
+    }
+
+    private fun tgError(e: Throwable) {
+        val message = bot?.safeMessage(e) ?: e.message ?: "bilinmeyen hata"
+        Log.w(TAG, "Telegram: $message")
+        TrapState.update { it.copy(telegramStatus = "Telegram hatası: $message") }
+    }
+
+    private fun tgText(text: String) {
+        val b = bot ?: return
+        telegramExecutor.execute {
+            runCatching { b.sendMessage(chatId, text) }.onFailure { tgError(it) }
+        }
+    }
+
+    private fun sendFileToTelegram(uri: Uri, kind: String, caption: String) {
+        val b = bot ?: return
+        telegramExecutor.execute {
+            try {
+                TrapState.update { it.copy(telegramStatus = "Telegram'a gönderiliyor…") }
+                val size = contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+                    ?: throw IOException("dosya açılamadı")
+                val writer: (java.io.OutputStream) -> Unit = { out ->
+                    contentResolver.openInputStream(uri)?.use { it.copyTo(out) }
+                        ?: throw IOException("dosya okunamadı")
+                }
+                if (kind == "Video") {
+                    b.sendVideo(chatId, caption, size, writer)
+                } else {
+                    b.sendPhoto(chatId, caption, size, writer)
+                }
+                TrapState.update { it.copy(telegramStatus = "Telegram'a gönderildi ($kind).") }
+            } catch (e: Exception) {
+                tgError(e)
+            }
+        }
+    }
+
+    /**
+     * Telegram'dan komut dinleme (long polling). Yalnızca ayarlanan sohbetten gelen komutlar işlenir.
+     * Başlamadan önceki eski komutlar atlanır.
+     */
+    private fun startPolling() {
+        val b = bot ?: return
+        val generation = pollGeneration.incrementAndGet()
+        Thread {
+            var offset = 0L
+            runCatching { b.getUpdates(-1, 0).lastOrNull()?.let { offset = it.id + 1 } }
+            while (pollGeneration.get() == generation) {
+                try {
+                    for (update in b.getUpdates(offset, 25)) {
+                        offset = update.id + 1
+                        if (update.chatId == chatId && update.text.startsWith("/")) {
+                            handler.post { handleCommand(update.text) }
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (pollGeneration.get() != generation) break
+                    tgError(e)
+                    runCatching { Thread.sleep(5000) }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "fotokapan-telegram"
+            start()
+        }
+    }
+
+    private fun handleCommand(text: String) {
+        val parts = text.trim().split(Regex("\\s+"))
+        val command = parts[0].substringBefore('@').lowercase(Locale.ROOT)
+        when (command) {
+            "/foto" -> requestSnapshot { jpeg -> sendSnapshot(jpeg, "Anlık görüntü") }
+            "/canli" -> startLive(parts)
+            "/dur" -> if (liveActive) stopLive(true) else tgText("Canlı görüntü zaten kapalı.")
+            "/video" -> remoteVideo()
+            "/flas" -> remoteFlash(parts.getOrNull(1))
+            "/durum" -> tgText(statusText())
+            "/yardim", "/start", "/help" -> tgText(HELP_TEXT)
+            else -> tgText("Bilinmeyen komut. /yardim")
+        }
+    }
+
+    /** Bir sonraki kareyi JPEG'e çevirip [sink]'e verir. */
+    private fun requestSnapshot(sink: (ByteArray) -> Unit) {
+        if (camera == null) {
+            tgText("Kamera hazır değil.")
+            return
+        }
+        snapshotCallback = sink
+    }
+
+    private fun timeLabel() = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+    private fun sendSnapshot(jpeg: ByteArray, label: String) {
+        val b = bot ?: return
+        telegramExecutor.execute {
+            try {
+                b.sendPhoto(chatId, "$label • ${timeLabel()}", jpeg.size.toLong()) { it.write(jpeg) }
+            } catch (e: Exception) {
+                tgError(e)
+            }
+        }
+    }
+
+    private fun startLive(parts: List<String>) {
+        val seconds = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(2, 60) ?: 3
+        val minutes = parts.getOrNull(2)?.toIntOrNull()?.coerceIn(1, 60) ?: 10
+        liveIntervalMs = seconds * 1000L
+        liveEndAt = SystemClock.elapsedRealtime() + minutes * 60_000L
+        liveMessageId = 0L
+        liveActive = true
+        handler.removeCallbacks(liveTick)
+        handler.post(liveTick)
+        tgText("Canlı görüntü başladı: $seconds sn aralıkla, $minutes dk. Durdurmak için /dur")
+    }
+
+    private fun stopLive(notify: Boolean) {
+        liveActive = false
+        handler.removeCallbacks(liveTick)
+        if (notify) tgText("Canlı görüntü durdu.")
+    }
+
+    private val liveTick = object : Runnable {
+        override fun run() {
+            if (!liveActive) return
+            if (SystemClock.elapsedRealtime() >= liveEndAt) {
+                stopLive(true)
+                return
+            }
+            if (snapshotCallback == null) requestSnapshot { jpeg -> sendLiveFrame(jpeg) }
+            handler.postDelayed(this, liveIntervalMs)
+        }
+    }
+
+    /** İlk kare yeni mesaj olarak gider, sonrakiler aynı mesajın görüntüsünü günceller. */
+    private fun sendLiveFrame(jpeg: ByteArray) {
+        val b = bot ?: return
+        telegramExecutor.execute {
+            val caption = "Canlı • ${timeLabel()}"
+            try {
+                if (liveMessageId != 0L) {
+                    try {
+                        b.editPhoto(chatId, liveMessageId, caption, jpeg.size.toLong()) { it.write(jpeg) }
+                        return@execute
+                    } catch (e: IOException) {
+                        liveMessageId = 0L // mesaj düzenlenemedi: yenisini gönder
+                    }
+                }
+                liveMessageId = b.sendPhoto(chatId, caption, jpeg.size.toLong()) { it.write(jpeg) }
+            } catch (e: Exception) {
+                tgError(e)
+            }
+        }
+    }
+
+    private fun remoteVideo() {
+        if (settings.captureMode != CaptureOption.VIDEO) {
+            tgText("Video için Fotokapan ekranında \"10 sn video\" modunu seçip yeniden başlat. Şimdilik /foto kullanabilirsin.")
+            return
+        }
+        if (capturing) {
+            tgText("Şu an bir kayıt sürüyor.")
+            return
+        }
+        capturing = true
+        remoteRequested = true
+        tgText("10 sn video kaydediliyor, bitince gönderilecek…")
+        recordVideo()
+    }
+
+    private fun remoteFlash(argument: String?) {
+        val cam = camera
+        if (cam == null || !cam.cameraInfo.hasFlashUnit()) {
+            tgText("Bu kamerada flaş yok.")
+            return
+        }
+        when (argument?.lowercase(Locale.ROOT)) {
+            "ac", "aç", "on" -> {
+                cam.cameraControl.enableTorch(true)
+                tgText("Flaş açıldı.")
+            }
+            "kapat", "off" -> {
+                cam.cameraControl.enableTorch(false)
+                tgText("Flaş kapatıldı.")
+            }
+            else -> tgText("Kullanım: /flas ac veya /flas kapat")
+        }
+    }
+
+    private fun statusText(): String {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let {
+            val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) "%${level * 100 / scale}" else "?"
+        } ?: "?"
+        val snapshot = TrapState.state.value
+        return buildString {
+            append("Durum: nöbette\n")
+            append("Mod: ${settings.captureMode.label}")
+            if (settings.nightMode) append(" + gece")
+            append("\nFlaş: ${settings.flash.label}\n")
+            append("Kayıt sayısı: ${snapshot.captureCount}\n")
+            append("Ortam ışığı: ${detector?.meanLuma?.toInt() ?: "?"}/255\n")
+            append("Pil: $battery\n")
+            append("Canlı görüntü: ${if (liveActive) "açık" else "kapalı"}\n")
+            append("Son olay: ${snapshot.lastEvent}")
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    private fun notifyMotion(title: String, time: String, total: Int, kind: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -376,7 +677,7 @@ class TrapService : LifecycleService() {
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_MOTION)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Hareket algılandı")
+            .setContentTitle(title)
             .setContentText("$time • $kind • toplam $total kayıt")
             .setContentIntent(openApp)
             .setAutoCancel(true)
@@ -416,6 +717,8 @@ class TrapService : LifecycleService() {
     }
 
     private fun stopTrap() {
+        liveActive = false
+        pollGeneration.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
         runCatching { activeRecording?.stop() }
         runCatching { camera?.cameraControl?.enableTorch(false) }
@@ -426,12 +729,15 @@ class TrapService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        liveActive = false
+        pollGeneration.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
         runCatching { cameraProvider?.unbindAll() }
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         analysisExecutor.shutdown()
-        uploader.shutdown() // sıradaki yüklemeler bitene kadar çalışır
+        telegramExecutor.shutdown() // sıradaki gönderimler bitene kadar çalışır
+        uploader.shutdown()
         TrapState.update { it.copy(running = false) }
         super.onDestroy()
     }
@@ -446,6 +752,15 @@ class TrapService : LifecycleService() {
         private const val ANALYSIS_INTERVAL_MS = 250L
         private const val WARMUP_MS = 3000L
         private const val VIDEO_SECONDS = 10
+
+        private const val HELP_TEXT =
+            "Komutlar:\n" +
+                "/foto – anlık görüntü\n" +
+                "/canli [sn] [dk] – kendini güncelleyen canlı görüntü (varsayılan 3 sn, 10 dk)\n" +
+                "/dur – canlı görüntüyü durdur\n" +
+                "/video – 10 sn video (video modunda)\n" +
+                "/flas ac | kapat – flaşı aç/kapat\n" +
+                "/durum – pil, ışık, kayıt sayısı"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, TrapService::class.java))
