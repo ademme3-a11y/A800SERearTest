@@ -1,4 +1,4 @@
-package com.aldanmaz.a800setest.trap
+package com.aldanmaz.fotokapan
 
 import android.Manifest
 import android.app.Notification
@@ -744,7 +744,7 @@ class TrapService : LifecycleService() {
 
     companion object {
         private const val TAG = "TrapService"
-        const val ACTION_STOP = "com.aldanmaz.a800setest.trap.STOP"
+        const val ACTION_STOP = "com.aldanmaz.fotokapan.STOP"
         private const val CHANNEL_SERVICE = "fotokapan_service"
         private const val CHANNEL_MOTION = "fotokapan_motion"
         private const val SERVICE_NOTIFICATION_ID = 1001

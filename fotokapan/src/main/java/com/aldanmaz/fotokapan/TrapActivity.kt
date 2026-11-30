@@ -1,4 +1,4 @@
-package com.aldanmaz.a800setest.trap
+package com.aldanmaz.fotokapan
 
 import android.Manifest
 import android.app.Activity

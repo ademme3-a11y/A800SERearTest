@@ -1,4 +1,4 @@
-package com.aldanmaz.a800setest.trap
+package com.aldanmaz.fotokapan
 
 import org.json.JSONArray
 import org.json.JSONObject

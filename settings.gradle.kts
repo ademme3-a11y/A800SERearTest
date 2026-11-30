@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "A800SERearTest"
 include(":app")
+include(":fotokapan")

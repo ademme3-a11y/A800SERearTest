@@ -4,7 +4,7 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,12 +20,35 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Build debug APK
+      - name: Build debug APKs
         run: gradle assembleDebug
-      - name: Upload APK
+      - name: Upload A800SE APK
         uses: actions/upload-artifact@v4
         with:
           name: A800SEDirectRear-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Upload Fotokapan APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fotokapan-debug
+          path: fotokapan/build/outputs/apk/debug/fotokapan-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      # Herkese açık depoda giriş yapmadan indirilebilen sabit linkler üretir:
+      #   .../releases/download/latest/Fotokapan.apk
+      #   .../releases/download/latest/A800SE-Direct-Rear.apk
+      - name: Publish latest release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          cp fotokapan/build/outputs/apk/debug/fotokapan-debug.apk dist/Fotokapan.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/A800SE-Direct-Rear.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/Fotokapan.apk dist/A800SE-Direct-Rear.apk \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Son derleme" --notes "Commit: $GITHUB_SHA"

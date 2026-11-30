@@ -12,18 +12,15 @@ android {
         applicationId = "com.aldanmaz.a800setest"
         minSdk = 29
         targetSdk = 36
-        // Eski sürümün üzerine güncelleme için applicationId sabit kalmalı,
-        // versionCode her yeni sürümde artmalı.
-        versionCode = 5
-        versionName = "3.2"
+        versionCode = 6
+        versionName = "2.1"
     }
 
-    // Sabit imza: GitHub Actions her derlemede rastgele debug anahtarı üretir ve
-    // bu, "eski sürümün üzerine yükleme"yi imza uyuşmazlığı ile engeller.
-    // Bu yüzden her derleme aynı anahtarla imzalanır.
+    // Sabit imza: her derleme aynı anahtarla imzalanır, böylece yeni sürüm
+    // eski sürümün üzerine güncelleme olarak kurulabilir.
     signingConfigs {
         create("shared") {
-            storeFile = file("shared.keystore")
+            storeFile = rootProject.file("shared.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -66,17 +63,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
-
-    // Fotokapan: CameraX + servis yaşam döngüsü
-    val cameraxVersion = "1.4.1"
-    implementation("androidx.camera:camera-core:$cameraxVersion")
-    implementation("androidx.camera:camera-camera2:$cameraxVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
-    implementation("androidx.camera:camera-video:$cameraxVersion")
-    // Google Drive yüklemesi için yetkilendirme (Google Identity Services)
-    implementation("com.google.android.gms:play-services-auth:21.3.0")
-    implementation("androidx.lifecycle:lifecycle-service:2.8.7")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

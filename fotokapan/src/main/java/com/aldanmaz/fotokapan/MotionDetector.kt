@@ -1,4 +1,4 @@
-package com.aldanmaz.a800setest.trap
+package com.aldanmaz.fotokapan
 
 import androidx.camera.core.ImageProxy
 import kotlin.math.abs
