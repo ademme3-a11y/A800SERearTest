@@ -14,8 +14,8 @@ android {
         targetSdk = 36
         // Eski sürümün üzerine güncelleme için applicationId sabit kalmalı,
         // versionCode her yeni sürümde artmalı.
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "3.1"
     }
 
     // Sabit imza: GitHub Actions her derlemede rastgele debug anahtarı üretir ve
@@ -72,6 +72,9 @@ dependencies {
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-video:$cameraxVersion")
+    // Google Drive yüklemesi için yetkilendirme (Google Identity Services)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

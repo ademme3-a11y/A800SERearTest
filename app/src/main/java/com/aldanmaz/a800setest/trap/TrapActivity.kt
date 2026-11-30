@@ -1,6 +1,7 @@
 package com.aldanmaz.a800setest.trap
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -10,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -38,13 +41,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import kotlin.math.roundToInt
 
 class TrapActivity : ComponentActivity() {
 
+    private lateinit var settings: TrapSettings
+    private val driveMessage = mutableStateOf("")
+
+    private val driveConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            runCatching {
+                Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(result.data)
+            }.onSuccess {
+                settings.driveConnected = true
+                driveMessage.value = "Drive bağlı."
+            }.onFailure {
+                driveMessage.value = "Drive izni alınamadı: ${it.message}"
+            }
+        } else {
+            driveMessage.value = "Drive izni verilmedi."
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val settings = TrapSettings(this)
+        settings = TrapSettings(this)
+        driveMessage.value = if (settings.driveConnected) "Drive bağlı." else "Drive bağlı değil."
 
         setContent {
             MaterialTheme(
@@ -60,13 +87,35 @@ class TrapActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
                     TrapScreen(
                         settings = settings,
+                        driveMessage = driveMessage.value,
                         onStart = { TrapService.start(this) },
                         onStop = { TrapService.stop(this) },
-                        onBatterySettings = { openBatteryExemption() }
+                        onBatterySettings = { openBatteryExemption() },
+                        onConnectDrive = { connectDrive() }
                     )
                 }
             }
         }
+    }
+
+    private fun connectDrive() {
+        driveMessage.value = "Drive yetkisi isteniyor…"
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DriveUploader.SCOPE)))
+            .build()
+        Identity.getAuthorizationClient(this).authorize(request)
+            .addOnSuccessListener { result ->
+                val sender = result.pendingIntent?.intentSender
+                if (result.hasResolution() && sender != null) {
+                    driveConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                } else {
+                    settings.driveConnected = true
+                    driveMessage.value = "Drive bağlı."
+                }
+            }
+            .addOnFailureListener {
+                driveMessage.value = "Drive'a bağlanılamadı: ${it.message}"
+            }
     }
 
     private fun openBatteryExemption() {
@@ -85,15 +134,22 @@ class TrapActivity : ComponentActivity() {
 @Composable
 private fun TrapScreen(
     settings: TrapSettings,
+    driveMessage: String,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onBatterySettings: () -> Unit
+    onBatterySettings: () -> Unit,
+    onConnectDrive: () -> Unit
 ) {
     val state by TrapState.state.collectAsState()
     var sensitivity by remember { mutableFloatStateOf(settings.sensitivity.toFloat()) }
     var cooldown by remember { mutableFloatStateOf(settings.cooldownSeconds.toFloat()) }
     var front by remember { mutableStateOf(settings.useFrontCamera) }
+    var night by remember { mutableStateOf(settings.nightMode) }
+    var flash by remember { mutableStateOf(settings.flash) }
+    var captureMode by remember { mutableStateOf(settings.captureMode) }
+    var driveUpload by remember { mutableStateOf(settings.driveUpload) }
     var permissionMessage by remember { mutableStateOf<String?>(null) }
+    val locked = state.running
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -119,7 +175,7 @@ private fun TrapScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Fotokapan", style = MaterialTheme.typography.headlineMedium, color = Color.White)
 
@@ -129,7 +185,10 @@ private fun TrapScreen(
             style = MaterialTheme.typography.titleMedium
         )
         Text(state.lastEvent, color = Color.White)
-        Text("Çekilen fotoğraf: ${state.photoCount}", color = Color.White)
+        Text("Kayıt sayısı: ${state.captureCount}", color = Color.White)
+        if (state.driveStatus.isNotBlank()) {
+            Text(state.driveStatus, color = Color(0xFF80DEEA), style = MaterialTheme.typography.bodySmall)
+        }
         permissionMessage?.let { Text(it, color = Color(0xFFFFD740)) }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -145,26 +204,82 @@ private fun TrapScreen(
             ) { Text("Durdur") }
         }
 
+        Text("Hareket olunca", color = Color.White)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            CaptureOption.entries.forEach { option ->
+                FilterChip(
+                    selected = captureMode == option,
+                    onClick = {
+                        captureMode = option
+                        settings.captureMode = option
+                    },
+                    enabled = !locked,
+                    label = { Text(option.label) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Text("Flaş", color = Color.White)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            FlashOption.entries.forEach { option ->
+                FilterChip(
+                    selected = flash == option,
+                    onClick = {
+                        flash = option
+                        settings.flash = option
+                    },
+                    enabled = !locked,
+                    label = { Text(option.label) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
         Text(
-            "Hassasiyet: ${sensitivity.roundToInt()} / 10",
-            color = Color.White
+            "Oto: karanlıkta yanar • Açık: her kayıtta • Sürekli: nöbet boyunca açık kalır (pil ve ısınma artar)",
+            color = Color(0xFFBDBDBD),
+            style = MaterialTheme.typography.bodySmall
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Gece modu", color = Color.White)
+            Switch(
+                checked = night,
+                onCheckedChange = {
+                    night = it
+                    settings.nightMode = it
+                },
+                enabled = !locked
+            )
+        }
+        Text(
+            "Pozlamayı yükseltir ve gürültüye karşı daha toleranslı algılar. Kızılötesi değildir; " +
+                "tam karanlıkta flaş ile birlikte kullanın.",
+            color = Color(0xFFBDBDBD),
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        Text("Hassasiyet: ${sensitivity.roundToInt()} / 10", color = Color.White)
         Slider(
             value = sensitivity,
             onValueChange = { sensitivity = it },
             onValueChangeFinished = { settings.sensitivity = sensitivity.roundToInt() },
             valueRange = 1f..10f,
             steps = 8,
-            enabled = !state.running
+            enabled = !locked
         )
 
-        Text("Fotoğraflar arası bekleme: ${cooldown.roundToInt()} sn", color = Color.White)
+        Text("Kayıtlar arası bekleme: ${cooldown.roundToInt()} sn", color = Color.White)
         Slider(
             value = cooldown,
             onValueChange = { cooldown = it },
             onValueChangeFinished = { settings.cooldownSeconds = cooldown.roundToInt() },
             valueRange = 2f..60f,
-            enabled = !state.running
+            enabled = !locked
         )
 
         Row(
@@ -179,9 +294,31 @@ private fun TrapScreen(
                     front = it
                     settings.useFrontCamera = it
                 },
-                enabled = !state.running
+                enabled = !locked
             )
         }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Google Drive'a yükle", color = Color.White)
+            Switch(
+                checked = driveUpload,
+                onCheckedChange = {
+                    driveUpload = it
+                    settings.driveUpload = it
+                },
+                enabled = !locked
+            )
+        }
+        Text(driveMessage, color = Color(0xFFBDBDBD), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(
+            onClick = onConnectDrive,
+            enabled = !locked,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Drive'a bağlan") }
 
         OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
             Text("Pil optimizasyonunu kapat (önerilir)")
@@ -189,7 +326,7 @@ private fun TrapScreen(
 
         Text(
             "Ayarlar nöbet sırasında kilitlidir; değiştirmek için önce durdurun. " +
-                "Fotoğraflar galeride Pictures/Fotokapan klasörüne kaydedilir. " +
+                "Kayıtlar galeride Pictures/Fotokapan ve Movies/Fotokapan klasörlerine düşer. " +
                 "Telefonu şarjda tutun ve kamerayı görüş alanına sabitleyin.",
             color = Color(0xFFBDBDBD),
             style = MaterialTheme.typography.bodySmall

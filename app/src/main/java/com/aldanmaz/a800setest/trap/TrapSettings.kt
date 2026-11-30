@@ -3,6 +3,19 @@ package com.aldanmaz.a800setest.trap
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+
+enum class FlashOption(val label: String) {
+    OFF("Kapalı"),
+    AUTO("Oto"),
+    ON("Açık"),
+    TORCH("Sürekli")
+}
+
+enum class CaptureOption(val label: String) {
+    PHOTO("Fotoğraf"),
+    VIDEO("10 sn video")
+}
 
 /** Kalıcı ayarlar (SharedPreferences). Servis başlarken okunur. */
 class TrapSettings(context: Context) {
@@ -14,7 +27,7 @@ class TrapSettings(context: Context) {
         get() = prefs.getInt(KEY_SENSITIVITY, 5).coerceIn(1, 10)
         set(value) = prefs.edit().putInt(KEY_SENSITIVITY, value.coerceIn(1, 10)).apply()
 
-    /** İki fotoğraf arasındaki minimum bekleme (saniye). */
+    /** İki kayıt arasındaki minimum bekleme (saniye). */
     var cooldownSeconds: Int
         get() = prefs.getInt(KEY_COOLDOWN, 10).coerceIn(2, 120)
         set(value) = prefs.edit().putInt(KEY_COOLDOWN, value.coerceIn(2, 120)).apply()
@@ -23,11 +36,44 @@ class TrapSettings(context: Context) {
         get() = prefs.getBoolean(KEY_FRONT, false)
         set(value) = prefs.edit().putBoolean(KEY_FRONT, value).apply()
 
+    var flash: FlashOption
+        get() = runCatching { FlashOption.valueOf(prefs.getString(KEY_FLASH, null) ?: "") }
+            .getOrDefault(FlashOption.OFF)
+        set(value) = prefs.edit().putString(KEY_FLASH, value.name).apply()
+
+    var captureMode: CaptureOption
+        get() = runCatching { CaptureOption.valueOf(prefs.getString(KEY_CAPTURE, null) ?: "") }
+            .getOrDefault(CaptureOption.PHOTO)
+        set(value) = prefs.edit().putString(KEY_CAPTURE, value.name).apply()
+
+    var nightMode: Boolean
+        get() = prefs.getBoolean(KEY_NIGHT, false)
+        set(value) = prefs.edit().putBoolean(KEY_NIGHT, value).apply()
+
+    var driveUpload: Boolean
+        get() = prefs.getBoolean(KEY_DRIVE_UPLOAD, false)
+        set(value) = prefs.edit().putBoolean(KEY_DRIVE_UPLOAD, value).apply()
+
+    /** Kullanıcı Drive iznini en az bir kez onayladı mı. */
+    var driveConnected: Boolean
+        get() = prefs.getBoolean(KEY_DRIVE_CONNECTED, false)
+        set(value) = prefs.edit().putBoolean(KEY_DRIVE_CONNECTED, value).apply()
+
+    var driveFolderId: String
+        get() = prefs.getString(KEY_DRIVE_FOLDER, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DRIVE_FOLDER, value).apply()
+
     private companion object {
         const val PREFS = "fotokapan_settings"
         const val KEY_SENSITIVITY = "sensitivity"
         const val KEY_COOLDOWN = "cooldown_seconds"
         const val KEY_FRONT = "use_front_camera"
+        const val KEY_FLASH = "flash"
+        const val KEY_CAPTURE = "capture_mode"
+        const val KEY_NIGHT = "night_mode"
+        const val KEY_DRIVE_UPLOAD = "drive_upload"
+        const val KEY_DRIVE_CONNECTED = "drive_connected"
+        const val KEY_DRIVE_FOLDER = "drive_folder_id"
     }
 }
 
@@ -35,14 +81,15 @@ class TrapSettings(context: Context) {
 object TrapState {
     data class Snapshot(
         val running: Boolean = false,
-        val photoCount: Int = 0,
-        val lastEvent: String = "Henüz başlatılmadı."
+        val captureCount: Int = 0,
+        val lastEvent: String = "Henüz başlatılmadı.",
+        val driveStatus: String = ""
     )
 
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state
 
     fun update(transform: (Snapshot) -> Snapshot) {
-        _state.value = transform(_state.value)
+        _state.update(transform)
     }
 }
