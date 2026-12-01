@@ -46,6 +46,11 @@ class TrapSettings(context: Context) {
             .getOrDefault(CaptureOption.PHOTO)
         set(value) = prefs.edit().putString(KEY_CAPTURE, value.name).apply()
 
+    /** Elle pozlama telafisi (EV). Görüntü çok parlaksa eksiye, karanlıksa artıya çekilir. */
+    var exposureEv: Float
+        get() = prefs.getFloat(KEY_EXPOSURE, 0f).coerceIn(-3f, 3f)
+        set(value) = prefs.edit().putFloat(KEY_EXPOSURE, value.coerceIn(-3f, 3f)).apply()
+
     var nightMode: Boolean
         get() = prefs.getBoolean(KEY_NIGHT, false)
         set(value) = prefs.edit().putBoolean(KEY_NIGHT, value).apply()
@@ -101,6 +106,7 @@ class TrapSettings(context: Context) {
         const val KEY_FLASH = "flash"
         const val KEY_CAPTURE = "capture_mode"
         const val KEY_NIGHT = "night_mode"
+        const val KEY_EXPOSURE = "exposure_ev"
         const val KEY_DRIVE_UPLOAD = "drive_upload"
         const val KEY_DRIVE_CONNECTED = "drive_connected"
         const val KEY_DRIVE_FOLDER = "drive_folder_id"

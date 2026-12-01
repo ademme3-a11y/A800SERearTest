@@ -378,6 +378,7 @@ private fun SettingsTab(
     var captureMode by remember { mutableStateOf(settings.captureMode) }
     var flash by remember { mutableStateOf(settings.flash) }
     var night by remember { mutableStateOf(settings.nightMode) }
+    var exposure by remember { mutableFloatStateOf(settings.exposureEv) }
     var front by remember { mutableStateOf(settings.useFrontCamera) }
     var sensitivity by remember { mutableFloatStateOf(settings.sensitivity.toFloat()) }
     var cooldown by remember { mutableFloatStateOf(settings.cooldownSeconds.toFloat()) }
@@ -428,6 +429,22 @@ private fun SettingsTab(
                     },
                     enabled = !locked
                 )
+                SliderRow(
+                    label = "Parlaklık",
+                    valueText = String.format(Locale.US, "%+.1f EV", exposure),
+                    value = exposure,
+                    onValueChange = { exposure = it },
+                    onFinished = {
+                        exposure = (exposure * 2f).roundToInt() / 2f
+                        settings.exposureEv = exposure
+                    },
+                    range = -3f..3f,
+                    steps = 11,
+                    enabled = !locked,
+                    info = "Görüntü çok parlaksa eksiye, karanlıksa artıya çek. 0 kameranın otomatik ayarıdır. " +
+                        "Flaş \"Açık\" ise her kayıtta yanar; yakın çekimde görüntüyü patlatabilir, " +
+                        "bu durumda \"Oto\" ya da \"Kapalı\" dene."
+                )
                 SwitchRow(
                     label = "Gece modu",
                     checked = night,
@@ -436,7 +453,8 @@ private fun SettingsTab(
                         settings.nightMode = it
                     },
                     enabled = !locked,
-                    info = "Pozlamayı yükseltir; algılamada gürültüye karşı daha toleranslı çalışır. " +
+                    info = "Ortam karanlık olduğunda pozlamayı otomatik yükseltir, aydınlanınca geri alır; " +
+                        "algılamada gürültüye karşı da daha toleranslı çalışır. " +
                         "Kızılötesi değildir: tam karanlıkta flaşla birlikte kullan."
                 )
                 SwitchRow(

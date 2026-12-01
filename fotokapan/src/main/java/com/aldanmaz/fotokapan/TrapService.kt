@@ -117,6 +117,10 @@ class TrapService : LifecycleService() {
         }
     }
 
+    /** Gece modu şu an pozlamayı yükseltiyor mu (yalnızca karanlıkta). */
+    @Volatile
+    private var nightBoosted = false
+
     @Volatile
     private var lastFrameAt = 0L
     private var lastAnalyzedAt = 0L
@@ -349,14 +353,28 @@ class TrapService : LifecycleService() {
         if (flash != FlashOption.OFF && !hasFlash) notes += "Bu kamerada flaş yok."
         if (flash == FlashOption.TORCH && hasFlash) boundCamera.cameraControl.enableTorch(true)
 
-        if (night) {
-            // Pozlamayı en yükseğe al: karanlıkta daha parlak görüntü.
-            val exposure = boundCamera.cameraInfo.exposureState
-            if (exposure.isExposureCompensationSupported) {
-                boundCamera.cameraControl.setExposureCompensationIndex(exposure.exposureCompensationRange.upper)
-            }
-        }
+        // Elle parlaklık ayarı hemen uygulanır; gece modunun artışı karanlık algılanınca eklenir.
+        nightBoosted = false
+        applyExposure()
         return notes.joinToString(" ")
+    }
+
+    /**
+     * Pozlama telafisi = elle ayar (EV) + (gece modu açık ve ortam karanlıksa) aralığın ~%60'ı.
+     * Eskiden gece modu pozlamayı hep en üste çekiyordu; aydınlıkta görüntüyü patlatıyordu.
+     */
+    private fun applyExposure() {
+        val cam = camera ?: return
+        val exposure = cam.cameraInfo.exposureState
+        if (!exposure.isExposureCompensationSupported) return
+        val step = exposure.exposureCompensationStep.toFloat()
+        val range = exposure.exposureCompensationRange
+        val user = if (step > 0f) Math.round(settings.exposureEv / step) else 0
+        val boost = if (nightBoosted) Math.round(range.upper * 0.6f) else 0
+        val index = (user + boost).coerceIn(range.lower, range.upper)
+        if (index != exposure.exposureCompensationIndex) {
+            cam.cameraControl.setExposureCompensationIndex(index)
+        }
     }
 
     /**
@@ -414,7 +432,20 @@ class TrapService : LifecycleService() {
             lastAnalyzedAt = now
 
             // Referans kare her durumda güncellensin diye önce işlenir.
-            val motion = detector?.process(image) ?: return
+            val det = detector ?: return
+            val motion = det.process(image)
+
+            // Gece modu: karanlıkta pozlamayı yükselt, aydınlanınca geri al (histerezisli).
+            if (settings.nightMode) {
+                val luma = det.meanLuma
+                if (!nightBoosted && luma < NIGHT_ON_LUMA) {
+                    nightBoosted = true
+                    handler.post { applyExposure() }
+                } else if (nightBoosted && luma > NIGHT_OFF_LUMA) {
+                    nightBoosted = false
+                    handler.post { applyExposure() }
+                }
+            }
             // Otomatik pozlama otursun diye ilk saniyeleri yok say.
             if (now - startedAt < WARMUP_MS) return
             if (!motion || capturing) return
@@ -922,6 +953,8 @@ class TrapService : LifecycleService() {
         private const val ANALYSIS_INTERVAL_MS = 250L
         private const val WARMUP_MS = 3000L
         private const val VIDEO_SECONDS = 10
+        private const val NIGHT_ON_LUMA = 45.0
+        private const val NIGHT_OFF_LUMA = 140.0
         private const val WATCHDOG_MS = 10_000L
         private const val STALL_MS = 25_000L
 

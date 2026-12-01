@@ -7,7 +7,8 @@ Telefon kamerasını hareket algılayan bir fotokapana çeviren bağımsız Andr
 - Hareket algılanınca **fotoğraf** veya **10 sn video** (720p, ses yok) kaydedilir.
 - **Gizli kayıt:** dosyalar uygulamanın özel klasörüne (`filesDir/kayitlar`) yazılır; galeride ve diğer uygulamalarda görünmez. Uygulamadaki **Kayıtlar** sekmesinden küçük resimle listelenir, açılır, paylaşılır (ör. galeriye kaydetmek için) ve silinir. Uygulama kaldırılırsa bu kayıtlar da silinir.
 - **Flaş**: Kapalı / Oto (karanlıkta) / Açık (her kayıtta) / Sürekli (nöbet boyunca meşale). Videoda flaş, kayıt süresince meşale olarak yanar.
-- **Gece modu**: pozlama telafisini en yükseğe alır, algılamada blok ortalamasıyla gürültüyü azaltır ve eşiği düşürür. Kızılötesi değildir; tam karanlıkta flaşla birlikte kullanılmalıdır.
+- **Parlaklık (EV)**: -3 ile +3 arası elle pozlama ayarı; görüntü çok parlaksa eksiye çekilir.
+- **Gece modu**: ortam karanlıkken (histerezisli) pozlamayı otomatik yükseltir, aydınlanınca geri alır; algılamada blok ortalamasıyla gürültüyü azaltır ve eşiği düşürür. Kızılötesi değildir; tam karanlıkta flaşla birlikte kullanılmalıdır.
 - **Sessiz bildirim**: hareket bildirimi ses ve titreşim üretmez (isteğe bağlı olarak kapatılabilir).
 - **Google Drive** ve **Telegram**'a otomatik gönderim, Telegram'dan uzaktan kontrol.
 - Ayarlar: hassasiyet (1–10), kayıtlar arası bekleme, ön/arka kamera.
