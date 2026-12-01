@@ -51,6 +51,11 @@ class TrapSettings(context: Context) {
         get() = prefs.getFloat(KEY_EXPOSURE, 0f).coerceIn(-3f, 3f)
         set(value) = prefs.edit().putFloat(KEY_EXPOSURE, value.coerceIn(-3f, 3f)).apply()
 
+    /** Videoyu sesli kaydet (mikrofon izni gerekir). */
+    var videoAudio: Boolean
+        get() = prefs.getBoolean(KEY_AUDIO, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUDIO, value).apply()
+
     var nightMode: Boolean
         get() = prefs.getBoolean(KEY_NIGHT, false)
         set(value) = prefs.edit().putBoolean(KEY_NIGHT, value).apply()
@@ -106,6 +111,7 @@ class TrapSettings(context: Context) {
         const val KEY_FLASH = "flash"
         const val KEY_CAPTURE = "capture_mode"
         const val KEY_NIGHT = "night_mode"
+        const val KEY_AUDIO = "video_audio"
         const val KEY_EXPOSURE = "exposure_ev"
         const val KEY_DRIVE_UPLOAD = "drive_upload"
         const val KEY_DRIVE_CONNECTED = "drive_connected"

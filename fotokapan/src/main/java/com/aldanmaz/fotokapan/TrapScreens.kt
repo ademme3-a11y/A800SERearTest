@@ -115,7 +115,11 @@ fun TrapApp(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         if (result[Manifest.permission.CAMERA] == true) {
-            permissionMessage = null
+            permissionMessage = if (result[Manifest.permission.RECORD_AUDIO] == false) {
+                "Mikrofon izni verilmedi: videolar sessiz kaydedilecek."
+            } else {
+                null
+            }
             onStart()
         } else {
             permissionMessage = "Kamera izni gerekli. Android uygulama ayarlarından izin verin."
@@ -125,6 +129,9 @@ fun TrapApp(
         val needed = buildList {
             add(Manifest.permission.CAMERA)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (settings.videoAudio && settings.captureMode == CaptureOption.VIDEO) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
         }
         permissionLauncher.launch(needed.toTypedArray())
     }
@@ -365,7 +372,9 @@ private fun StatusCard(state: TrapState.Snapshot, settings: TrapSettings) {
         KeyValue("Bu oturumdaki kayıt", state.captureCount.toString())
         KeyValue(
             "Mod",
-            settings.captureMode.label + if (settings.nightMode) " + gece" else ""
+            settings.captureMode.label +
+                (if (settings.captureMode == CaptureOption.VIDEO && settings.videoAudio) " + ses" else "") +
+                if (settings.nightMode) " + gece" else ""
         )
         KeyValue("Kamera", if (settings.useFrontCamera) "Ön" else "Arka")
         KeyValue("Flaş", settings.flash.label)
@@ -398,6 +407,7 @@ private fun SettingsTab(
     var captureMode by remember { mutableStateOf(settings.captureMode) }
     var flash by remember { mutableStateOf(settings.flash) }
     var night by remember { mutableStateOf(settings.nightMode) }
+    var audio by remember { mutableStateOf(settings.videoAudio) }
     var exposure by remember { mutableFloatStateOf(settings.exposureEv) }
     var front by remember { mutableStateOf(settings.useFrontCamera) }
     var sensitivity by remember { mutableFloatStateOf(settings.sensitivity.toFloat()) }
@@ -419,7 +429,7 @@ private fun SettingsTab(
             }
             SectionCard(
                 title = "Kayıt",
-                info = "Hareket algılanınca fotoğraf çekilir ya da 10 saniyelik video (720p, sessiz) kaydedilir. " +
+                info = "Hareket algılanınca fotoğraf çekilir ya da 10 saniyelik video (720p) kaydedilir. " +
                     "Kayıtlar galeride görünmez; yalnızca \"Kayıtlar\" sekmesinden açılır."
             ) {
                 FieldLabel("Hareket olunca")
@@ -476,6 +486,18 @@ private fun SettingsTab(
                     info = "Ortam karanlık olduğunda pozlamayı otomatik yükseltir, aydınlanınca geri alır; " +
                         "algılamada gürültüye karşı da daha toleranslı çalışır. " +
                         "Kızılötesi değildir: tam karanlıkta flaşla birlikte kullan."
+                )
+                SwitchRow(
+                    label = "Videoda ses kaydet",
+                    checked = audio,
+                    onCheckedChange = {
+                        audio = it
+                        settings.videoAudio = it
+                    },
+                    enabled = !locked,
+                    info = "Yalnızca video modunda geçerlidir. Açıksan Başlat'a basınca mikrofon izni istenir; " +
+                        "izin verilmezse video sessiz kaydedilir. Ekran kilitliyken mikrofon erişimi cihaza " +
+                        "göre kısıtlanabilir (ses boş çıkabilir). Rüzgâr ve yaprak sesi kaydı kirletebilir."
                 )
                 SwitchRow(
                     label = "Ön kamerayı kullan",

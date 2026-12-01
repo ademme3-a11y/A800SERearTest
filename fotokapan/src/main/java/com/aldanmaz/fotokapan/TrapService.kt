@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -177,14 +178,23 @@ class TrapService : LifecycleService() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
 
+    private fun hasAudioPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Ses yalnızca video modunda, ayar açıksa ve mikrofon izni varsa kaydedilir. */
+    private fun wantsAudio() =
+        settings.captureMode == CaptureOption.VIDEO && settings.videoAudio && hasAudioPermission()
+
     private fun startInForeground() {
         val notification = buildServiceNotification()
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(
-                SERVICE_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            )
+            // Mikrofon türü yalnızca gerçekten ses kaydedilecekse eklenir; izin yokken eklemek istisna fırlatır.
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (Build.VERSION.SDK_INT >= 30 && wantsAudio()) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            startForeground(SERVICE_NOTIFICATION_ID, notification, type)
         } else {
             startForeground(SERVICE_NOTIFICATION_ID, notification)
         }
@@ -508,6 +518,7 @@ class TrapService : LifecycleService() {
         )
     }
 
+    @SuppressLint("MissingPermission")
     private fun recordVideo() {
         val video = videoCapture ?: run { capturing = false; return }
 
@@ -519,9 +530,9 @@ class TrapService : LifecycleService() {
         TrapState.update { it.copy(lastEvent = "Video kaydediliyor (${VIDEO_SECONDS} sn)…") }
 
         val recording = try {
-            video.output
-                .prepareRecording(this, options)
-                .start(ContextCompat.getMainExecutor(this)) { event ->
+            var pending = video.output.prepareRecording(this, options)
+            if (wantsAudio()) pending = pending.withAudioEnabled()
+            pending.start(ContextCompat.getMainExecutor(this)) { event ->
                     if (event is VideoRecordEvent.Finalize) {
                         handler.removeCallbacks(stopRecordingRunnable)
                         setVideoTorch(false)
