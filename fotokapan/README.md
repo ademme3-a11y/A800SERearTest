@@ -6,6 +6,7 @@ Telefon kamerasını hareket algılayan bir fotokapana çeviren bağımsız Andr
 - CameraX `ImageAnalysis` ile ~4 kare/sn kare farkı analizi (`MotionDetector`).
 - Hareket algılanınca **fotoğraf** veya **10 sn video** (720p, ses yok) kaydedilir.
 - **Gizli kayıt:** dosyalar uygulamanın özel klasörüne (`filesDir/kayitlar`) yazılır; galeride ve diğer uygulamalarda görünmez. Uygulamadaki **Kayıtlar** sekmesinden küçük resimle listelenir, açılır, paylaşılır (ör. galeriye kaydetmek için) ve silinir. Uygulama kaldırılırsa bu kayıtlar da silinir.
+- **Kayıt şifresi:** Kayıtlar sekmesi şifreyle korunur. İlk açılışta şifre belirlenir (en az 4 karakter); sekmeden ya da uygulamadan çıkınca yeniden kilitlenir. Şifre düz metin saklanmaz (tuzlu PBKDF2-HMAC-SHA256), art arda 5 yanlış denemeden sonra giderek uzayan bekleme uygulanır. Şifre Ayarlar → Sistem'den değiştirilir. **Şifre unutulursa** yalnızca sıfırlanabilir ve bu, tüm kayıtları siler. Kilit yalnızca uygulama içi erişimi korur; dosyalar şifrelenmez ve Telegram/Drive'a giden kopyalar kapsam dışıdır.
 - **Flaş**: Kapalı / Oto (karanlıkta) / Açık (her kayıtta) / Sürekli (nöbet boyunca meşale). Videoda flaş, kayıt süresince meşale olarak yanar.
 - **Parlaklık (EV)**: -3 ile +3 arası elle pozlama ayarı; görüntü çok parlaksa eksiye çekilir.
 - **Gece modu**: ortam karanlıkken (histerezisli) pozlamayı otomatik yükseltir, aydınlanınca geri alır; algılamada blok ortalamasıyla gürültüyü azaltır ve eşiği düşürür. Kızılötesi değildir; tam karanlıkta flaşla birlikte kullanılmalıdır.

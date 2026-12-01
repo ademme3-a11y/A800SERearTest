@@ -14,8 +14,8 @@ android {
         targetSdk = 36
         // Eski sürümün üzerine güncelleme için applicationId sabit kalmalı,
         // versionCode her yeni sürümde artmalı.
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
 
     // Sabit imza: GitHub Actions her derlemede rastgele debug anahtarı üretir ve

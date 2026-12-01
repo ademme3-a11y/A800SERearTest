@@ -30,6 +30,8 @@ import kotlin.concurrent.thread
 class TrapActivity : ComponentActivity() {
 
     private lateinit var settings: TrapSettings
+    private lateinit var lock: PinLock
+    private val recordsUnlocked = mutableStateOf(false)
     private lateinit var previewView: PreviewView
     private val driveMessage = mutableStateOf("")
     private val telegramMessage = mutableStateOf("")
@@ -62,6 +64,7 @@ class TrapActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         settings = TrapSettings(this)
+        lock = PinLock(this)
         driveMessage.value = if (settings.driveConnected) "Drive bağlı." else "Drive bağlı değil."
         telegramChatId.value = settings.telegramChatId
         telegramMessage.value = if (settings.telegramChatId != 0L) "Sohbet bağlı." else "Sohbet bağlı değil."
@@ -76,6 +79,9 @@ class TrapActivity : ComponentActivity() {
             FotokapanTheme {
                 TrapApp(
                     settings = settings,
+                    lock = lock,
+                    recordsUnlocked = recordsUnlocked.value,
+                    onRecordsUnlockedChange = { recordsUnlocked.value = it },
                     previewView = previewView,
                     driveMessage = driveMessage.value,
                     telegramMessage = telegramMessage.value,
@@ -103,6 +109,7 @@ class TrapActivity : ComponentActivity() {
 
     override fun onStop() {
         started = false
+        recordsUnlocked.value = false // arka plana giderken Kayıtlar yeniden kilitlenir
         applyPreview() // ekran kapanırken/arka plana giderken önizleme akışını durdur
         super.onStop()
     }

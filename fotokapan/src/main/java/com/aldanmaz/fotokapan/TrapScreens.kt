@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,6 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -85,6 +90,9 @@ import kotlin.math.roundToInt
 @Composable
 fun TrapApp(
     settings: TrapSettings,
+    lock: PinLock,
+    recordsUnlocked: Boolean,
+    onRecordsUnlockedChange: (Boolean) -> Unit,
     previewView: PreviewView,
     driveMessage: String,
     telegramMessage: String,
@@ -128,6 +136,9 @@ fun TrapApp(
         onPreviewWanted(previewVisible)
         onDispose { onPreviewWanted(false) }
     }
+
+    // Kayıtlar sekmesinden ayrılınca yeniden kilitlenir.
+    LaunchedEffect(tab) { if (tab != 2) onRecordsUnlockedChange(false) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -173,6 +184,7 @@ fun TrapApp(
                         landscape = landscape,
                         locked = state.running,
                         settings = settings,
+                        lock = lock,
                         driveMessage = driveMessage,
                         telegramMessage = telegramMessage,
                         telegramChatId = telegramChatId,
@@ -181,7 +193,12 @@ fun TrapApp(
                         onFindChat = onFindChat,
                         onTelegramTest = onTelegramTest
                     )
-                    else -> RecordsTab(state = state)
+                    else -> RecordsTab(
+                        state = state,
+                        lock = lock,
+                        unlocked = recordsUnlocked,
+                        onUnlock = { onRecordsUnlockedChange(true) }
+                    )
                 }
             }
         }
@@ -367,6 +384,7 @@ private fun SettingsTab(
     landscape: Boolean,
     locked: Boolean,
     settings: TrapSettings,
+    lock: PinLock,
     driveMessage: String,
     telegramMessage: String,
     telegramChatId: Long,
@@ -375,6 +393,8 @@ private fun SettingsTab(
     onFindChat: () -> Unit,
     onTelegramTest: () -> Unit
 ) {
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var passwordNote by remember { mutableStateOf("") }
     var captureMode by remember { mutableStateOf(settings.captureMode) }
     var flash by remember { mutableStateOf(settings.flash) }
     var night by remember { mutableStateOf(settings.nightMode) }
@@ -505,6 +525,11 @@ private fun SettingsTab(
                 OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
                     Text("Pil optimizasyonunu kapat")
                 }
+                OutlinedButton(
+                    onClick = { showPasswordDialog = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (lock.isSet()) "Kayıt şifresini değiştir" else "Kayıt şifresi belirle") }
+                if (passwordNote.isNotBlank()) Hint(passwordNote)
                 SwitchRow(
                     label = "Hareket bildirimi (sessiz)",
                     checked = notify,
@@ -596,6 +621,17 @@ private fun SettingsTab(
             }
         }
     )
+
+    if (showPasswordDialog) {
+        ChangePasswordDialog(
+            lock = lock,
+            onDismiss = { showPasswordDialog = false },
+            onDone = {
+                showPasswordDialog = false
+                passwordNote = "Kayıt şifresi kaydedildi."
+            }
+        )
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -603,7 +639,213 @@ private fun SettingsTab(
 // -------------------------------------------------------------------------------------------
 
 @Composable
-private fun RecordsTab(state: TrapState.Snapshot) {
+private fun RecordsTab(state: TrapState.Snapshot, lock: PinLock, unlocked: Boolean, onUnlock: () -> Unit) {
+    if (unlocked) RecordsContent(state) else LockPane(lock = lock, onUnlock = onUnlock)
+}
+
+/** İlk açılışta şifre belirletir, sonraki açılışlarda şifre ister. */
+@Composable
+private fun LockPane(lock: PinLock, onUnlock: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var passwordSet by remember { mutableStateOf(lock.isSet()) }
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var lockedMs by remember { mutableStateOf(lock.remainingLockMs()) }
+    var showReset by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    // Bekleme süresini saniyede bir güncelle.
+    LaunchedEffect(lockedMs > 0L) {
+        while (lock.remainingLockMs() > 0L) {
+            lockedMs = lock.remainingLockMs()
+            delay(1000)
+        }
+        lockedMs = 0L
+    }
+
+    fun submit() {
+        if (busy) return
+        if (!passwordSet) {
+            when {
+                password.length < 4 -> error = "Şifre en az 4 karakter olmalı."
+                password != confirm -> error = "Şifreler aynı değil."
+                else -> {
+                    busy = true
+                    scope.launch {
+                        withContext(Dispatchers.Default) { lock.set(password) }
+                        busy = false
+                        password = ""
+                        confirm = ""
+                        onUnlock()
+                    }
+                }
+            }
+        } else {
+            if (lock.remainingLockMs() > 0L) return
+            busy = true
+            scope.launch {
+                val ok = withContext(Dispatchers.Default) { lock.verify(password) }
+                busy = false
+                if (ok) {
+                    password = ""
+                    onUnlock()
+                } else {
+                    lockedMs = lock.remainingLockMs()
+                    error = if (lockedMs > 0L) "Çok fazla hatalı deneme." else "Şifre yanlış."
+                    password = ""
+                }
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(ScreenPadding)
+        ) {
+            SectionCard(
+                title = if (passwordSet) "Kayıtlar kilitli" else "Kayıt şifresi belirle",
+                info = "Kayıtlar bu şifreyle korunur. Sekmeden ayrılınca ya da uygulama arka plana gidince " +
+                    "yeniden kilitlenir. Art arda 5 yanlış denemeden sonra bekleme süresi başlar.\n\n" +
+                    "Şifreni unutursan yalnızca sıfırlayabilirsin; bu durumda tüm kayıtlar silinir.\n\n" +
+                    "Şifre yalnızca uygulama içindeki erişimi korur. Dosyalar şifrelenmez ama zaten " +
+                    "uygulamaya özel klasörde durur; Telegram ve Drive'a gönderilenler bu korumanın dışındadır."
+            ) {
+                if (!passwordSet) {
+                    Hint("Kayıtlar sekmesini açmak için bir şifre belirle (en az 4 karakter).")
+                }
+                PasswordField(
+                    label = if (passwordSet) "Şifre" else "Yeni şifre",
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        error = null
+                    },
+                    enabled = !busy && lockedMs == 0L
+                )
+                if (!passwordSet) {
+                    PasswordField(
+                        label = "Şifre (tekrar)",
+                        value = confirm,
+                        onValueChange = {
+                            confirm = it
+                            error = null
+                        },
+                        enabled = !busy
+                    )
+                }
+                error?.let { Hint(it, color = MaterialTheme.colorScheme.error) }
+                if (lockedMs > 0L) {
+                    Hint(
+                        "Biraz bekle: ${(lockedMs + 999) / 1000} sn sonra tekrar deneyebilirsin.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Button(
+                    onClick = { submit() },
+                    enabled = !busy && lockedMs == 0L && password.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (passwordSet) "Aç" else "Şifreyi kaydet ve aç") }
+                if (passwordSet) {
+                    TextButton(
+                        onClick = { showReset = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Şifremi unuttum") }
+                }
+            }
+        }
+    }
+
+    if (showReset) {
+        AlertDialog(
+            onDismissRequest = { showReset = false },
+            title = { Text("Şifre sıfırlansın mı?") },
+            text = {
+                Text(
+                    "Şifre kaldırılır ve tüm kayıtlar kalıcı olarak silinir. " +
+                        "Sonra yeni bir şifre belirlersin."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    RecordStore.list(context).forEach { it.delete() }
+                    lock.clear()
+                    passwordSet = false
+                    password = ""
+                    confirm = ""
+                    error = null
+                    lockedMs = 0L
+                    showReset = false
+                }) { Text("Sıfırla ve sil", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { showReset = false }) { Text("Vazgeç") } }
+        )
+    }
+}
+
+/** Ayarlar'dan şifre belirleme / değiştirme penceresi. */
+@Composable
+private fun ChangePasswordDialog(lock: PinLock, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val hasPassword = remember { lock.isSet() }
+    var current by remember { mutableStateOf("") }
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(if (hasPassword) "Kayıt şifresini değiştir" else "Kayıt şifresi belirle") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hasPassword) {
+                    PasswordField("Mevcut şifre", current, { current = it; error = null }, enabled = !busy)
+                }
+                PasswordField("Yeni şifre", first, { first = it; error = null }, enabled = !busy)
+                PasswordField("Yeni şifre (tekrar)", second, { second = it; error = null }, enabled = !busy)
+                error?.let { Hint(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    if (first.length < 4) {
+                        error = "Yeni şifre en az 4 karakter olmalı."
+                    } else if (first != second) {
+                        error = "Yeni şifreler aynı değil."
+                    } else {
+                        busy = true
+                        scope.launch {
+                            val ok = !hasPassword || withContext(Dispatchers.Default) { lock.verify(current) }
+                            if (ok) {
+                                withContext(Dispatchers.Default) { lock.set(first) }
+                                busy = false
+                                onDone()
+                            } else {
+                                busy = false
+                                error = if (lock.remainingLockMs() > 0L) {
+                                    "Çok fazla hatalı deneme, biraz bekle."
+                                } else {
+                                    "Mevcut şifre yanlış."
+                                }
+                            }
+                        }
+                    }
+                }
+            ) { Text("Kaydet") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Vazgeç") } }
+    )
+}
+
+@Composable
+private fun RecordsContent(state: TrapState.Snapshot) {
     val context = LocalContext.current
     var refresh by remember { mutableStateOf(0) }
     val files = remember(state.captureCount, refresh) { RecordStore.list(context) }
