@@ -4,13 +4,30 @@ Telefon kamerasını hareket algılayan bir fotokapana çeviren bağımsız Andr
 
 ## Özellikler
 - CameraX `ImageAnalysis` ile ~4 kare/sn kare farkı analizi (`MotionDetector`).
-- Hareket algılanınca **fotoğraf** (`Pictures/Fotokapan`) veya **10 sn video** (720p, ses yok, `Movies/Fotokapan`) kaydedilir ve bildirim gönderilir.
+- Hareket algılanınca **fotoğraf** veya **10 sn video** (720p, ses yok) kaydedilir.
+- **Gizli kayıt:** dosyalar uygulamanın özel klasörüne (`filesDir/kayitlar`) yazılır; galeride ve diğer uygulamalarda görünmez. Uygulamadaki **Kayıtlar** sekmesinden küçük resimle listelenir, açılır, paylaşılır (ör. galeriye kaydetmek için) ve silinir. Uygulama kaldırılırsa bu kayıtlar da silinir.
 - **Flaş**: Kapalı / Oto (karanlıkta) / Açık (her kayıtta) / Sürekli (nöbet boyunca meşale). Videoda flaş, kayıt süresince meşale olarak yanar.
 - **Gece modu**: pozlama telafisini en yükseğe alır, algılamada blok ortalamasıyla gürültüyü azaltır ve eşiği düşürür. Kızılötesi değildir; tam karanlıkta flaşla birlikte kullanılmalıdır.
+- **Sessiz bildirim**: hareket bildirimi ses ve titreşim üretmez (isteğe bağlı olarak kapatılabilir).
 - **Google Drive** ve **Telegram**'a otomatik gönderim, Telegram'dan uzaktan kontrol.
-- Kamera, `camera` türünde ön plan servisinde (`TrapService`) çalışır; servis yalnızca uygulama ekranı açıkken **Başlat**'a basılarak başlatılabilir (Android 14+ kuralı).
 - Ayarlar: hassasiyet (1–10), kayıtlar arası bekleme, ön/arka kamera.
-- Kullanım: şarjda tut, pil optimizasyonunu kapat, kamerayı sabitle. Başlangıçtaki ilk 3 sn pozlama otursun diye yok sayılır.
+
+## Arayüz
+- Üstte başlık, durum rozeti ve **Başlat/Durdur**; altında üç sekme: **Nöbet** (kamera önizleme + durum), **Ayarlar**, **Kayıtlar**.
+- **Kamera önizlemesi** isteğe bağlıdır (Nöbet sekmesindeki anahtar). Yalnızca uygulama ekranı açıkken akar; ekran kilitlenince otomatik durur, nöbet devam eder. Bazı cihazlar önizleme + analiz + video birleşimini desteklemez; bu durumda nöbet önizlemesiz sürer ve ekranda yazar.
+- **Yatay ve dikey** yerleşim: dikeyde tek sütun, yatayda iki sütun (solda önizleme/ayar grubu, sağda durum/gönderim).
+- Açıklamalar her kartın yanındaki **(i)** düğmesinin arkasındadır.
+
+## Ekran kilitliyken çalışma
+Kamera, `camera` türünde ön plan servisinde (`TrapService`) çalışır; kısmi wake lock tutar. Servis yalnızca uygulama ekranı açıkken **Başlat**'a basılarak başlatılabilir (Android 14+ kuralı); sonra ekranı kilitleyebilir ya da uygulamayı kapatabilirsin.
+1. Ayarlar → Sistem → **Pil optimizasyonunu kapat**.
+2. Samsung: Ayarlar → Pil → Arka plan kullanım sınırları → **Hiç uyumayan uygulamalar**'a Fotokapan'ı ekle.
+3. Telefonu şarjda tut, kamerayı sabitle. Başlangıçtaki ilk 3 sn pozlama otursun diye yok sayılır.
+
+Kilit ekranında kamera erişimi cihaza ve Android sürümüne göre kısıtlanabilir. Kare akışı 25 sn'den uzun durursa uygulama kamerayı otomatik yeniden bağlar, (Telegram açıksa) bir kez haber verir ve nedeni Nöbet sekmesine yazar.
+
+## Hata kodları
+- **Video kod 5** = `ERROR_INVALID_OUTPUT_OPTIONS`: eski sürümde videonun MediaStore'a yazılması başarısız oluyordu. 1.1'den itibaren video doğrudan dosyaya yazılır. Yine hata olursa ekrandaki kod ve açıklama (ör. depolama dolu, kaynak durdu, kodlama başarısız) nedeni gösterir.
 
 ## Telegram: bildirim ve uzaktan takip
 Hareket kayıtları (fotoğraf/video) Telegram'a gönderilir; ayrıca komutlarla anlık ve "canlı" görüntü alınır.

@@ -5,7 +5,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -13,28 +12,30 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
+import android.view.OrientationEventListener
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
-import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
@@ -45,7 +46,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,9 +60,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Kamerayı arka planda açık tutan ön plan servisi.
- * Hareket algılandığında fotoğraf çeker veya 10 sn video kaydeder, galeriye kaydeder,
- * bildirim gönderir ve istenirse Google Drive / Telegram'a iletir.
+ * Hareket algılandığında fotoğraf çeker veya 10 sn video kaydeder, kaydı uygulamanın özel
+ * klasörüne yazar, sessiz bildirim gönderir ve istenirse Google Drive / Telegram'a iletir.
  * Telegram'dan gelen komutlarla anlık görüntü ve "canlı" görüntü sağlar.
+ *
+ * Servis ekran kilitliyken de çalışır (kısmi wake lock + ön plan servisi). Kamera akışı
+ * durursa bir bekçi (watchdog) kamerayı yeniden bağlar.
  *
  * Not: Android 14+ kamera ön plan servisinin arka plandan başlatılmasına izin vermez;
  * bu yüzden servis her zaman [TrapActivity] görünürken başlatılır.
@@ -73,19 +80,54 @@ class TrapService : LifecycleService() {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
+    private var analysisUseCase: ImageAnalysis? = null
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var detector: MotionDetector? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private var stateLive: LiveData<CameraState>? = null
+    private val stateObserver = Observer<CameraState> { cameraState ->
+        val error = cameraState.error
+        val note = if (error != null) cameraErrorText(error.code) else ""
+        if (TrapState.state.value.cameraNote != note) {
+            TrapState.update { it.copy(cameraNote = note) }
+        }
+    }
+
+    @Volatile
+    private var deviceRotation = Surface.ROTATION_0
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return
+                val rotation = when (orientation) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                if (rotation == deviceRotation) return
+                deviceRotation = rotation
+                analysisUseCase?.targetRotation = rotation
+                imageCapture?.targetRotation = rotation
+                videoCapture?.targetRotation = rotation
+            }
+        }
+    }
+
+    @Volatile
+    private var lastFrameAt = 0L
     private var lastAnalyzedAt = 0L
     private var lastCaptureAt = 0L
     private var startedAt = 0L
+    private var stallNotified = false
 
     @Volatile
     private var capturing = false
     private var remoteRequested = false
+    private var running = false
 
     // Telegram
     private var bot: TelegramBot? = null
@@ -149,6 +191,7 @@ class TrapService : LifecycleService() {
                 acquire()
             }
         }
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
     }
 
     private fun startCamera() {
@@ -159,6 +202,8 @@ class TrapService : LifecycleService() {
                 cameraProvider = provider
                 val notes = bindUseCases(provider)
                 startedAt = SystemClock.elapsedRealtime()
+                lastFrameAt = startedAt
+                running = true
                 val modeText = if (settings.nightMode) "Gece modu" else "Nöbette"
                 TrapState.update {
                     it.copy(
@@ -167,6 +212,8 @@ class TrapService : LifecycleService() {
                             if (notes.isNotEmpty()) "\n" + notes else ""
                     )
                 }
+                handler.removeCallbacks(watchdog)
+                handler.postDelayed(watchdog, WATCHDOG_MS)
                 setupTelegram()
             } catch (e: Exception) {
                 Log.e(TAG, "Kamera başlatılamadı", e)
@@ -176,9 +223,14 @@ class TrapService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    /** @return kullanıcıya gösterilecek uyarılar (ör. flaş yok) */
+    /**
+     * Kullanım durumlarını kameraya bağlar. Önizleme her zaman denenir; cihaz bu birleşimi
+     * desteklemiyorsa önizleme olmadan yeniden bağlanır.
+     * @return kullanıcıya gösterilecek uyarılar (ör. flaş yok)
+     */
     private fun bindUseCases(provider: ProcessCameraProvider): String {
         provider.unbindAll()
+        PreviewHub.register(null)
         val night = settings.nightMode
         val flash = settings.flash
 
@@ -200,9 +252,11 @@ class TrapService : LifecycleService() {
                     )
                     .build()
             )
+            .setTargetRotation(deviceRotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
             .also { it.setAnalyzer(analysisExecutor) { image -> analyze(image) } }
+        analysisUseCase = analysis
 
         val useCases = mutableListOf<UseCase>(analysis)
         imageCapture = null
@@ -222,6 +276,7 @@ class TrapService : LifecycleService() {
                             )
                             .build()
                     )
+                    .setTargetRotation(deviceRotation)
                     .setFlashMode(
                         when (flash) {
                             FlashOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
@@ -244,6 +299,7 @@ class TrapService : LifecycleService() {
                     )
                     .build()
                 val video = VideoCapture.withOutput(recorder)
+                video.targetRotation = deviceRotation
                 videoCapture = video
                 useCases += video
             }
@@ -254,10 +310,41 @@ class TrapService : LifecycleService() {
         } else {
             CameraSelector.DEFAULT_BACK_CAMERA
         }
-        val boundCamera = provider.bindToLifecycle(this, selector, *useCases.toTypedArray())
-        camera = boundCamera
 
         val notes = mutableListOf<String>()
+        val newPreview = Preview.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 960),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+            )
+            .build()
+
+        val boundCamera: Camera = try {
+            val all = mutableListOf<UseCase>(newPreview)
+            all += useCases
+            val bound = provider.bindToLifecycle(this, selector, *all.toTypedArray())
+            PreviewHub.register(newPreview)
+            TrapState.update { it.copy(previewAvailable = true) }
+            bound
+        } catch (e: IllegalArgumentException) {
+            // Bu cihaz önizleme + analiz + kayıt birleşimini desteklemiyor: önizlemesiz bağla.
+            Log.w(TAG, "Önizleme bu birleşimle bağlanamadı", e)
+            provider.unbindAll()
+            TrapState.update { it.copy(previewAvailable = false) }
+            notes += "Bu cihazda önizleme bu modla birlikte açılamadı; nöbet önizlemesiz sürüyor."
+            provider.bindToLifecycle(this, selector, *useCases.toTypedArray())
+        }
+        camera = boundCamera
+
+        stateLive?.removeObserver(stateObserver)
+        stateLive = boundCamera.cameraInfo.cameraState.also { it.observe(this, stateObserver) }
+
         val hasFlash = boundCamera.cameraInfo.hasFlashUnit()
         if (flash != FlashOption.OFF && !hasFlash) notes += "Bu kamerada flaş yok."
         if (flash == FlashOption.TORCH && hasFlash) boundCamera.cameraControl.enableTorch(true)
@@ -272,16 +359,57 @@ class TrapService : LifecycleService() {
         return notes.joinToString(" ")
     }
 
+    /**
+     * Ekran kilitliyken bazı cihazlar kamerayı keser. Kare akışı [STALL_MS]'den uzun süre
+     * durursa kamerayı yeniden bağlar ve (bir kez) Telegram'dan haber verir.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val idle = SystemClock.elapsedRealtime() - lastFrameAt
+            val recording = activeRecording != null
+            if (idle > STALL_MS && !recording) restartCamera("Kamera akışı ${idle / 1000} sn durdu")
+            handler.postDelayed(this, WATCHDOG_MS)
+        }
+    }
+
+    private fun restartCamera(reason: String) {
+        val provider = cameraProvider ?: return
+        Log.w(TAG, "Kamera yeniden başlatılıyor: $reason")
+        try {
+            val notes = bindUseCases(provider)
+            val now = SystemClock.elapsedRealtime()
+            lastFrameAt = now
+            startedAt = now // yeniden bağlanınca pozlama otursun
+            TrapState.update {
+                it.copy(
+                    lastEvent = "Kamera yeniden başlatıldı: $reason" +
+                        if (notes.isNotEmpty()) "\n" + notes else ""
+                )
+            }
+            if (!stallNotified) {
+                stallNotified = true
+                tgText("Kamera akışı durdu, yeniden bağlandı ($reason).")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Kamera yeniden başlatılamadı", e)
+            TrapState.update { it.copy(cameraNote = "Kamera açılamadı: ${e.message}") }
+        }
+    }
+
     /** Pil için hareket analizi yaklaşık 4 kare/sn çalışır; anlık görüntü istekleri sınırlamaya takılmaz. */
     private fun analyze(image: ImageProxy) {
         image.use {
+            lastFrameAt = SystemClock.elapsedRealtime()
+            stallNotified = false
+
             snapshotCallback?.let { callback ->
                 snapshotCallback = null
                 runCatching { callback(frameToJpeg(image)) }
                     .onFailure { e -> Log.e(TAG, "Anlık görüntü alınamadı", e) }
             }
 
-            val now = SystemClock.elapsedRealtime()
+            val now = lastFrameAt
             if (now - lastAnalyzedAt < ANALYSIS_INTERVAL_MS) return
             lastAnalyzedAt = now
 
@@ -326,29 +454,22 @@ class TrapService : LifecycleService() {
     private fun capturePhoto() {
         val capture = imageCapture ?: run { capturing = false; return }
 
-        val name = timestampName()
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Fotokapan")
-        }
-        val options = ImageCapture.OutputFileOptions.Builder(
-            contentResolver,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values
-        ).build()
+        val file = RecordStore.newFile(this, timestampName(), "jpg")
+        val options = ImageCapture.OutputFileOptions.Builder(file).build()
 
         capture.takePicture(
             options,
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    finishCapture("Fotoğraf", "$name.jpg", "image/jpeg", output.savedUri)
+                    finishCapture("Fotoğraf", file, "image/jpeg")
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "Fotoğraf kaydedilemedi", exception)
+                    if (file.exists() && file.length() == 0L) file.delete()
                     capturing = false
+                    remoteRequested = false
                     lastCaptureAt = SystemClock.elapsedRealtime()
                     TrapState.update { it.copy(lastEvent = "Kayıt hatası: ${exception.message}") }
                 }
@@ -359,39 +480,49 @@ class TrapService : LifecycleService() {
     private fun recordVideo() {
         val video = videoCapture ?: run { capturing = false; return }
 
-        val name = timestampName()
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Fotokapan")
-        }
-        val options = MediaStoreOutputOptions.Builder(
-            contentResolver,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        ).setContentValues(values).build()
+        // MediaStore yerine doğrudan dosya: "INVALID_OUTPUT_OPTIONS" (kod 5) hatasını ortadan kaldırır.
+        val file = RecordStore.newFile(this, timestampName(), "mp4")
+        val options = FileOutputOptions.Builder(file).build()
 
         setVideoTorch(true)
         TrapState.update { it.copy(lastEvent = "Video kaydediliyor (${VIDEO_SECONDS} sn)…") }
 
-        val recording = video.output
-            .prepareRecording(this, options)
-            .start(ContextCompat.getMainExecutor(this)) { event ->
-                if (event is VideoRecordEvent.Finalize) {
-                    setVideoTorch(false)
-                    activeRecording = null
-                    if (event.hasError()) {
-                        Log.e(TAG, "Video hatası: ${event.error}", event.cause)
-                        capturing = false
-                        remoteRequested = false
-                        lastCaptureAt = SystemClock.elapsedRealtime()
-                        TrapState.update { it.copy(lastEvent = "Video hatası (kod ${event.error})") }
-                    } else {
-                        finishCapture("Video", "$name.mp4", "video/mp4", event.outputResults.outputUri)
+        val recording = try {
+            video.output
+                .prepareRecording(this, options)
+                .start(ContextCompat.getMainExecutor(this)) { event ->
+                    if (event is VideoRecordEvent.Finalize) {
+                        handler.removeCallbacks(stopRecordingRunnable)
+                        setVideoTorch(false)
+                        activeRecording = null
+                        if (event.hasError()) {
+                            Log.e(TAG, "Video hatası: ${event.error}", event.cause)
+                            if (file.exists() && file.length() == 0L) file.delete()
+                            capturing = false
+                            remoteRequested = false
+                            lastCaptureAt = SystemClock.elapsedRealtime()
+                            TrapState.update {
+                                it.copy(lastEvent = "Video hatası (kod ${event.error}): ${videoErrorText(event.error)}")
+                            }
+                        } else {
+                            finishCapture("Video", file, "video/mp4")
+                        }
                     }
                 }
-            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Video başlatılamadı", e)
+            setVideoTorch(false)
+            capturing = false
+            remoteRequested = false
+            lastCaptureAt = SystemClock.elapsedRealtime()
+            TrapState.update { it.copy(lastEvent = "Video başlatılamadı: ${e.message}") }
+            return
+        }
         activeRecording = recording
-        handler.postDelayed({ recording.stop() }, VIDEO_SECONDS * 1000L)
+        handler.postDelayed(stopRecordingRunnable, VIDEO_SECONDS * 1000L)
     }
+
+    private val stopRecordingRunnable = Runnable { runCatching { activeRecording?.stop() } }
 
     /** Video sırasında flaş: Açık -> hep, Oto -> yalnızca karanlıkta. Sürekli mod zaten açık. */
     private fun setVideoTorch(on: Boolean) {
@@ -407,7 +538,7 @@ class TrapService : LifecycleService() {
         }
     }
 
-    private fun finishCapture(kind: String, fileName: String, mime: String, uri: Uri?) {
+    private fun finishCapture(kind: String, file: File, mime: String) {
         capturing = false
         lastCaptureAt = SystemClock.elapsedRealtime() // bekleme süresi kayıt bitince başlar
         val remote = remoteRequested
@@ -419,18 +550,16 @@ class TrapService : LifecycleService() {
             total = it.captureCount + 1
             it.copy(captureCount = total, lastEvent = "$title: $time ($kind)")
         }
-        notifyMotion(title, time, total, kind)
-
-        if (uri == null) return
+        if (settings.notifyOnMotion) notifyMotion(title, time, total, kind)
 
         if (settings.driveUpload && settings.driveConnected) {
-            TrapState.update { it.copy(driveStatus = "Drive'a yükleniyor: $fileName") }
-            uploader.upload(uri, fileName, mime) { _, message ->
+            TrapState.update { it.copy(driveStatus = "Drive'a yükleniyor: ${file.name}") }
+            uploader.upload(file, mime) { _, message ->
                 TrapState.update { it.copy(driveStatus = message) }
             }
         }
         if (bot != null && (settings.telegramSend || remote)) {
-            sendFileToTelegram(uri, kind, "$title • $time")
+            sendFileToTelegram(file, kind, "$title • $time")
         }
     }
 
@@ -467,16 +596,15 @@ class TrapService : LifecycleService() {
         }
     }
 
-    private fun sendFileToTelegram(uri: Uri, kind: String, caption: String) {
+    private fun sendFileToTelegram(file: File, kind: String, caption: String) {
         val b = bot ?: return
         telegramExecutor.execute {
             try {
                 TrapState.update { it.copy(telegramStatus = "Telegram'a gönderiliyor…") }
-                val size = contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
-                    ?: throw IOException("dosya açılamadı")
+                if (!file.exists()) throw IOException("dosya bulunamadı")
+                val size = file.length()
                 val writer: (java.io.OutputStream) -> Unit = { out ->
-                    contentResolver.openInputStream(uri)?.use { it.copyTo(out) }
-                        ?: throw IOException("dosya okunamadı")
+                    file.inputStream().use { it.copyTo(out) }
                 }
                 if (kind == "Video") {
                     b.sendVideo(chatId, caption, size, writer)
@@ -536,7 +664,7 @@ class TrapService : LifecycleService() {
         }
     }
 
-    /** Bir sonraki kareyi JPEG'e çevirip [sink]'e verir. */
+    /** Bir sonraki karenin JPEG'ini [sink]'e verir. */
     private fun requestSnapshot(sink: (ByteArray) -> Unit) {
         if (camera == null) {
             tgText("Kamera hazır değil.")
@@ -665,6 +793,27 @@ class TrapService : LifecycleService() {
 
     // ---------------------------------------------------------------------------------------
 
+    private fun cameraErrorText(code: Int): String = when (code) {
+        CameraState.ERROR_CAMERA_IN_USE -> "Kamera başka bir uygulama tarafından kullanılıyor."
+        CameraState.ERROR_MAX_CAMERAS_IN_USE -> "Çok fazla kamera açık."
+        CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> "Kamera geçici bir hata verdi, yeniden denenecek."
+        CameraState.ERROR_STREAM_CONFIG -> "Kamera akış yapılandırması başarısız."
+        CameraState.ERROR_CAMERA_DISABLED -> "Kamera sistem tarafından kapatıldı (arka plan/kilit ekranı kısıtı olabilir)."
+        CameraState.ERROR_CAMERA_FATAL_ERROR -> "Kamera donanım hatası."
+        CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "Rahatsız Etme modu kamerayı engelliyor."
+        else -> "Kamera hatası (kod $code)."
+    }
+
+    private fun videoErrorText(code: Int): String = when (code) {
+        VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "depolama dolu"
+        VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "kamera kaynağı durdu"
+        VideoRecordEvent.Finalize.ERROR_INVALID_OUTPUT_OPTIONS -> "çıktı dosyası geçersiz"
+        VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "kodlama başarısız"
+        VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR -> "kaydedici hatası"
+        VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "geçerli veri yok"
+        else -> "bilinmeyen hata"
+    }
+
     private fun notifyMotion(title: String, time: String, total: Int, kind: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -676,12 +825,14 @@ class TrapService : LifecycleService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_MOTION)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(R.drawable.ic_stat_fotokapan)
             .setContentTitle(title)
             .setContentText("$time • $kind • toplam $total kayıt")
             .setContentIntent(openApp)
             .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
         NotificationManagerCompat.from(this).notify(MOTION_NOTIFICATION_ID, notification)
     }
@@ -697,42 +848,61 @@ class TrapService : LifecycleService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(R.drawable.ic_stat_fotokapan)
             .setContentTitle("Fotokapan çalışıyor")
             .setContentText("Hareket bekleniyor")
             .setContentIntent(openApp)
             .setOngoing(true)
+            .setSilent(true)
             .addAction(0, "Durdur", stop)
             .build()
     }
 
     private fun createChannels() {
         val manager = getSystemService(NotificationManager::class.java)
+        // Eski sürümdeki sesli kanal (kanal ayarları sonradan değiştirilemediği için yenisi açılır).
+        manager.deleteNotificationChannel("fotokapan_motion")
+        manager.deleteNotificationChannel("fotokapan_service")
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_SERVICE, "Fotokapan servisi", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_SERVICE, "Fotokapan servisi", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
         )
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_MOTION, "Hareket bildirimleri", NotificationManager.IMPORTANCE_HIGH)
+            NotificationChannel(CHANNEL_MOTION, "Hareket bildirimleri (sessiz)", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
         )
     }
 
     private fun stopTrap() {
+        running = false
         liveActive = false
         pollGeneration.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
+        runCatching { orientationListener.disable() }
         runCatching { activeRecording?.stop() }
         runCatching { camera?.cameraControl?.enableTorch(false) }
+        runCatching { stateLive?.removeObserver(stateObserver) }
         runCatching { cameraProvider?.unbindAll() }
-        TrapState.update { it.copy(running = false, lastEvent = "Durduruldu.") }
+        PreviewHub.register(null)
+        TrapState.update { it.copy(running = false, lastEvent = "Durduruldu.", cameraNote = "") }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        running = false
         liveActive = false
         pollGeneration.incrementAndGet()
         handler.removeCallbacksAndMessages(null)
+        runCatching { orientationListener.disable() }
+        runCatching { stateLive?.removeObserver(stateObserver) }
         runCatching { cameraProvider?.unbindAll() }
+        PreviewHub.register(null)
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         analysisExecutor.shutdown()
@@ -745,13 +915,15 @@ class TrapService : LifecycleService() {
     companion object {
         private const val TAG = "TrapService"
         const val ACTION_STOP = "com.aldanmaz.fotokapan.STOP"
-        private const val CHANNEL_SERVICE = "fotokapan_service"
-        private const val CHANNEL_MOTION = "fotokapan_motion"
+        private const val CHANNEL_SERVICE = "fotokapan_service_v2"
+        private const val CHANNEL_MOTION = "fotokapan_motion_v2"
         private const val SERVICE_NOTIFICATION_ID = 1001
         private const val MOTION_NOTIFICATION_ID = 1002
         private const val ANALYSIS_INTERVAL_MS = 250L
         private const val WARMUP_MS = 3000L
         private const val VIDEO_SECONDS = 10
+        private const val WATCHDOG_MS = 10_000L
+        private const val STALL_MS = 25_000L
 
         private const val HELP_TEXT =
             "Komutlar:\n" +

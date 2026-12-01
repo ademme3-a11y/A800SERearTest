@@ -1,60 +1,42 @@
 package com.aldanmaz.fotokapan
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
+import android.view.Surface
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.camera.view.PreviewView
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import kotlin.concurrent.thread
-import kotlin.math.roundToInt
 
+/**
+ * Tek ekranlı arayüzün kabuğu. Kamerayı [TrapService] yönetir; bu sınıf yalnızca ayarları,
+ * izin/yetki akışlarını ve önizleme yüzeyini servise bağlar. Arayüz [TrapApp] içindedir.
+ */
 class TrapActivity : ComponentActivity() {
 
     private lateinit var settings: TrapSettings
+    private lateinit var previewView: PreviewView
     private val driveMessage = mutableStateOf("")
     private val telegramMessage = mutableStateOf("")
     private val telegramChatId = mutableStateOf(0L)
+
+    private var previewWanted = false
+    private var started = false
 
     private val driveConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -75,39 +57,72 @@ class TrapActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         settings = TrapSettings(this)
         driveMessage.value = if (settings.driveConnected) "Drive bağlı." else "Drive bağlı değil."
         telegramChatId.value = settings.telegramChatId
         telegramMessage.value = if (settings.telegramChatId != 0L) "Sohbet bağlı." else "Sohbet bağlı değil."
 
+        previewView = PreviewView(this).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF00E5FF),
-                    onPrimary = Color(0xFF001014),
-                    background = Color.Black,
-                    onBackground = Color.White,
-                    surface = Color(0xFF101010),
-                    onSurface = Color.White
+            FotokapanTheme {
+                TrapApp(
+                    settings = settings,
+                    previewView = previewView,
+                    driveMessage = driveMessage.value,
+                    telegramMessage = telegramMessage.value,
+                    telegramChatId = telegramChatId.value,
+                    onStart = { TrapService.start(this) },
+                    onStop = { TrapService.stop(this) },
+                    onPreviewWanted = { wanted ->
+                        previewWanted = wanted
+                        applyPreview()
+                    },
+                    onBatterySettings = { openBatteryExemption() },
+                    onConnectDrive = { connectDrive() },
+                    onFindChat = { findTelegramChat() },
+                    onTelegramTest = { sendTelegramTest() }
                 )
-            ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                    TrapScreen(
-                        settings = settings,
-                        driveMessage = driveMessage.value,
-                        telegramMessage = telegramMessage.value,
-                        telegramChatId = telegramChatId.value,
-                        onStart = { TrapService.start(this) },
-                        onStop = { TrapService.stop(this) },
-                        onBatterySettings = { openBatteryExemption() },
-                        onConnectDrive = { connectDrive() },
-                        onFindChat = { findTelegramChat() },
-                        onTelegramTest = { sendTelegramTest() }
-                    )
-                }
             }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        applyPreview()
+    }
+
+    override fun onStop() {
+        started = false
+        applyPreview() // ekran kapanırken/arka plana giderken önizleme akışını durdur
+        super.onStop()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyPreview() // yeni ekran yönüne göre önizlemeyi döndür
+    }
+
+    /** Önizleme yalnızca istenirken ve ekran görünürken servis kamerasına bağlanır. */
+    private fun applyPreview() {
+        val provider = if (previewWanted && started) previewView.surfaceProvider else null
+        PreviewHub.attach(provider, displayRotation())
+    }
+
+    private fun displayRotation(): Int =
+        getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?.rotation
+            ?: Surface.ROTATION_0
 
     private fun connectDrive() {
         driveMessage.value = "Drive yetkisi isteniyor…"
@@ -177,7 +192,7 @@ class TrapActivity : ComponentActivity() {
 
     private fun openBatteryExemption() {
         val pm = getSystemService(PowerManager::class.java)
-        if (pm.isIgnoringBatteryOptimizations(packageName)) return
+        if (pm.isIgnoringBatteryOptimizations(packageName)) return // zaten muaf
         val intent = Intent(
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Uri.parse("package:$packageName")
@@ -185,281 +200,5 @@ class TrapActivity : ComponentActivity() {
         runCatching { startActivity(intent) }.onFailure {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
-    }
-}
-
-@Composable
-private fun TrapScreen(
-    settings: TrapSettings,
-    driveMessage: String,
-    telegramMessage: String,
-    telegramChatId: Long,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onBatterySettings: () -> Unit,
-    onConnectDrive: () -> Unit,
-    onFindChat: () -> Unit,
-    onTelegramTest: () -> Unit
-) {
-    val state by TrapState.state.collectAsState()
-    var sensitivity by remember { mutableFloatStateOf(settings.sensitivity.toFloat()) }
-    var cooldown by remember { mutableFloatStateOf(settings.cooldownSeconds.toFloat()) }
-    var front by remember { mutableStateOf(settings.useFrontCamera) }
-    var night by remember { mutableStateOf(settings.nightMode) }
-    var flash by remember { mutableStateOf(settings.flash) }
-    var captureMode by remember { mutableStateOf(settings.captureMode) }
-    var driveUpload by remember { mutableStateOf(settings.driveUpload) }
-    var tgToken by remember { mutableStateOf(settings.telegramToken) }
-    var tgSend by remember { mutableStateOf(settings.telegramSend) }
-    var tgCommands by remember { mutableStateOf(settings.telegramCommands) }
-    var permissionMessage by remember { mutableStateOf<String?>(null) }
-    val locked = state.running
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[Manifest.permission.CAMERA] == true) {
-            permissionMessage = null
-            onStart()
-        } else {
-            permissionMessage = "Kamera izni gerekli. Android uygulama ayarlarından izin verin."
-        }
-    }
-
-    fun startWithPermissions() {
-        val needed = buildList {
-            add(Manifest.permission.CAMERA)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        permissionLauncher.launch(needed.toTypedArray())
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Fotokapan", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-
-        Text(
-            if (state.running) "● NÖBETTE" else "○ Kapalı",
-            color = if (state.running) Color(0xFF00E676) else Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.titleMedium
-        )
-        Text(state.lastEvent, color = Color.White)
-        Text("Kayıt sayısı: ${state.captureCount}", color = Color.White)
-        if (state.driveStatus.isNotBlank()) {
-            Text(state.driveStatus, color = Color(0xFF80DEEA), style = MaterialTheme.typography.bodySmall)
-        }
-        if (state.telegramStatus.isNotBlank()) {
-            Text(state.telegramStatus, color = Color(0xFF80DEEA), style = MaterialTheme.typography.bodySmall)
-        }
-        permissionMessage?.let { Text(it, color = Color(0xFFFFD740)) }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = { startWithPermissions() },
-                enabled = !state.running,
-                modifier = Modifier.weight(1f)
-            ) { Text("Başlat") }
-            OutlinedButton(
-                onClick = onStop,
-                enabled = state.running,
-                modifier = Modifier.weight(1f)
-            ) { Text("Durdur") }
-        }
-
-        Text("Hareket olunca", color = Color.White)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            CaptureOption.entries.forEach { option ->
-                FilterChip(
-                    selected = captureMode == option,
-                    onClick = {
-                        captureMode = option
-                        settings.captureMode = option
-                    },
-                    enabled = !locked,
-                    label = { Text(option.label) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        Text("Flaş", color = Color.White)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            FlashOption.entries.forEach { option ->
-                FilterChip(
-                    selected = flash == option,
-                    onClick = {
-                        flash = option
-                        settings.flash = option
-                    },
-                    enabled = !locked,
-                    label = { Text(option.label) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-        Text(
-            "Oto: karanlıkta yanar • Açık: her kayıtta • Sürekli: nöbet boyunca açık kalır (pil ve ısınma artar)",
-            color = Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Gece modu", color = Color.White)
-            Switch(
-                checked = night,
-                onCheckedChange = {
-                    night = it
-                    settings.nightMode = it
-                },
-                enabled = !locked
-            )
-        }
-        Text(
-            "Pozlamayı yükseltir ve gürültüye karşı daha toleranslı algılar. Kızılötesi değildir; " +
-                "tam karanlıkta flaş ile birlikte kullanın.",
-            color = Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        Text("Hassasiyet: ${sensitivity.roundToInt()} / 10", color = Color.White)
-        Slider(
-            value = sensitivity,
-            onValueChange = { sensitivity = it },
-            onValueChangeFinished = { settings.sensitivity = sensitivity.roundToInt() },
-            valueRange = 1f..10f,
-            steps = 8,
-            enabled = !locked
-        )
-
-        Text("Kayıtlar arası bekleme: ${cooldown.roundToInt()} sn", color = Color.White)
-        Slider(
-            value = cooldown,
-            onValueChange = { cooldown = it },
-            onValueChangeFinished = { settings.cooldownSeconds = cooldown.roundToInt() },
-            valueRange = 2f..60f,
-            enabled = !locked
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Ön kamerayı kullan", color = Color.White)
-            Switch(
-                checked = front,
-                onCheckedChange = {
-                    front = it
-                    settings.useFrontCamera = it
-                },
-                enabled = !locked
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Google Drive'a yükle", color = Color.White)
-            Switch(
-                checked = driveUpload,
-                onCheckedChange = {
-                    driveUpload = it
-                    settings.driveUpload = it
-                },
-                enabled = !locked
-            )
-        }
-        Text(driveMessage, color = Color(0xFFBDBDBD), style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(
-            onClick = onConnectDrive,
-            enabled = !locked,
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Drive'a bağlan") }
-
-        Text("Telegram", style = MaterialTheme.typography.titleMedium, color = Color.White)
-        OutlinedTextField(
-            value = tgToken,
-            onValueChange = {
-                tgToken = it.trim()
-                settings.telegramToken = tgToken
-            },
-            label = { Text("Bot token (BotFather'dan)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            enabled = !locked,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Text(
-            if (telegramChatId != 0L) "Chat ID: $telegramChatId • $telegramMessage" else telegramMessage,
-            color = Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.bodySmall
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = onFindChat, enabled = !locked, modifier = Modifier.weight(1f)) {
-                Text("Chat ID'yi bul")
-            }
-            OutlinedButton(onClick = onTelegramTest, enabled = !locked, modifier = Modifier.weight(1f)) {
-                Text("Test mesajı")
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Kayıtları Telegram'a gönder", color = Color.White)
-            Switch(
-                checked = tgSend,
-                onCheckedChange = {
-                    tgSend = it
-                    settings.telegramSend = it
-                },
-                enabled = !locked
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Telegram'dan uzaktan kontrol", color = Color.White)
-            Switch(
-                checked = tgCommands,
-                onCheckedChange = {
-                    tgCommands = it
-                    settings.telegramCommands = it
-                },
-                enabled = !locked
-            )
-        }
-        Text(
-            "Komutlar: /foto, /canli, /dur, /video, /flas ac|kapat, /durum, /yardim. " +
-                "Yalnızca bağlanan sohbetten gelen komutlar çalışır.",
-            color = Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        OutlinedButton(onClick = onBatterySettings, modifier = Modifier.fillMaxWidth()) {
-            Text("Pil optimizasyonunu kapat (önerilir)")
-        }
-
-        Text(
-            "Ayarlar nöbet sırasında kilitlidir; değiştirmek için önce durdurun. " +
-                "Kayıtlar galeride Pictures/Fotokapan ve Movies/Fotokapan klasörlerine düşer. " +
-                "Telefonu şarjda tutun ve kamerayı görüş alanına sabitleyin.",
-            color = Color(0xFFBDBDBD),
-            style = MaterialTheme.typography.bodySmall
-        )
     }
 }

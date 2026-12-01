@@ -14,8 +14,8 @@ android {
         targetSdk = 36
         // Eski sürümün üzerine güncelleme için applicationId sabit kalmalı,
         // versionCode her yeni sürümde artmalı.
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     // Sabit imza: GitHub Actions her derlemede rastgele debug anahtarı üretir ve
@@ -65,6 +65,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-video:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

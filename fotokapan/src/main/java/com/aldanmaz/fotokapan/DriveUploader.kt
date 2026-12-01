@@ -1,12 +1,12 @@
 package com.aldanmaz.fotokapan
 
 import android.content.Context
-import android.net.Uri
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -28,7 +28,7 @@ class DriveUploader(context: Context, private val settings: TrapSettings) {
     private class Response(val code: Int, val body: String, val location: String?)
 
     /** [onResult] herhangi bir iş parçacığından çağrılabilir. */
-    fun upload(uri: Uri, fileName: String, mimeType: String, onResult: (Boolean, String) -> Unit) {
+    fun upload(file: File, mimeType: String, onResult: (Boolean, String) -> Unit) {
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(SCOPE)))
             .build()
@@ -40,8 +40,8 @@ class DriveUploader(context: Context, private val settings: TrapSettings) {
                     return@addOnSuccessListener
                 }
                 executor.execute {
-                    runCatching { doUpload(token, uri, fileName, mimeType) }
-                        .onSuccess { onResult(true, "Drive'a yüklendi: $fileName") }
+                    runCatching { doUpload(token, file, mimeType) }
+                        .onSuccess { onResult(true, "Drive'a yüklendi: ${file.name}") }
                         .onFailure { onResult(false, "Drive yüklenemedi: ${it.message}") }
                 }
             }
@@ -50,15 +50,15 @@ class DriveUploader(context: Context, private val settings: TrapSettings) {
 
     fun shutdown() = executor.shutdown()
 
-    private fun doUpload(token: String, uri: Uri, fileName: String, mimeType: String) {
+    private fun doUpload(token: String, file: File, mimeType: String) {
         val cached = settings.driveFolderId
         val folderId = cached.ifBlank { findOrCreateFolder(token) }
         try {
-            resumableUpload(token, folderId, uri, fileName, mimeType)
+            resumableUpload(token, folderId, file, mimeType)
         } catch (e: FolderMissing) {
             // Klasör silinmiş olabilir: yeniden bul/oluştur ve bir kez daha dene.
             settings.driveFolderId = ""
-            resumableUpload(token, findOrCreateFolder(token), uri, fileName, mimeType)
+            resumableUpload(token, findOrCreateFolder(token), file, mimeType)
         }
     }
 
@@ -95,12 +95,12 @@ class DriveUploader(context: Context, private val settings: TrapSettings) {
         return id
     }
 
-    private fun resumableUpload(token: String, folderId: String, uri: Uri, fileName: String, mimeType: String) {
-        val size = appContext.contentResolver.openFileDescriptor(uri, "r")
-            ?.use { it.statSize } ?: error("dosya açılamadı")
+    private fun resumableUpload(token: String, folderId: String, file: File, mimeType: String) {
+        check(file.exists()) { "dosya bulunamadı" }
+        val size = file.length()
 
         val meta = JSONObject()
-            .put("name", fileName)
+            .put("name", file.name)
             .put("parents", JSONArray().put(folderId))
             .toString().toByteArray()
         val init = call(
@@ -126,9 +126,9 @@ class DriveUploader(context: Context, private val settings: TrapSettings) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", mimeType)
             conn.setFixedLengthStreamingMode(size)
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
+            file.inputStream().use { input ->
                 conn.outputStream.use { output -> input.copyTo(output) }
-            } ?: error("dosya okunamadı")
+            }
             val code = conn.responseCode
             check(code in 200..299) { "yükleme başarısız (HTTP $code)" }
         } finally {

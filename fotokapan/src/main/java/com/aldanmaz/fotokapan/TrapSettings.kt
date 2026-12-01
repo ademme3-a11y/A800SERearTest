@@ -63,6 +63,16 @@ class TrapSettings(context: Context) {
         get() = prefs.getString(KEY_DRIVE_FOLDER, "") ?: ""
         set(value) = prefs.edit().putString(KEY_DRIVE_FOLDER, value).apply()
 
+    /** Nöbet ekranında kamera önizlemesini göster. */
+    var showPreview: Boolean
+        get() = prefs.getBoolean(KEY_PREVIEW, true)
+        set(value) = prefs.edit().putBoolean(KEY_PREVIEW, value).apply()
+
+    /** Hareket olunca telefonda (sessiz) bildirim göster. */
+    var notifyOnMotion: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFY, true)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIFY, value).apply()
+
     /** BotFather'dan alınan bot token'ı. */
     var telegramToken: String
         get() = prefs.getString(KEY_TG_TOKEN, "") ?: ""
@@ -94,6 +104,8 @@ class TrapSettings(context: Context) {
         const val KEY_DRIVE_UPLOAD = "drive_upload"
         const val KEY_DRIVE_CONNECTED = "drive_connected"
         const val KEY_DRIVE_FOLDER = "drive_folder_id"
+        const val KEY_PREVIEW = "show_preview"
+        const val KEY_NOTIFY = "notify_on_motion"
         const val KEY_TG_TOKEN = "telegram_token"
         const val KEY_TG_CHAT = "telegram_chat_id"
         const val KEY_TG_SEND = "telegram_send"
@@ -108,7 +120,9 @@ object TrapState {
         val captureCount: Int = 0,
         val lastEvent: String = "Henüz başlatılmadı.",
         val driveStatus: String = "",
-        val telegramStatus: String = ""
+        val telegramStatus: String = "",
+        val cameraNote: String = "",
+        val previewAvailable: Boolean = true
     )
 
     private val _state = MutableStateFlow(Snapshot())
